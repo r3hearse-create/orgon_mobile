@@ -490,11 +490,11 @@ body {
   margin-top: 4px;
 }
 
-/* Continuous Depth Gradient Bar Chart (z = 0..15) */
+/* Continuous Signed Depth Gradient Bar Chart (z = -64..0..+64 in 17 Base-8 octave bins) */
 .depth-chart {
   display: grid;
-  grid-template-columns: repeat(16, minmax(0, 1fr));
-  gap: 3px;
+  grid-template-columns: repeat(17, minmax(0, 1fr));
+  gap: 2px;
   align-items: end;
   height: 92px;
   padding: 8px 6px 4px;
@@ -511,6 +511,7 @@ body {
   justify-content: flex-end;
   height: 100%;
   gap: 2px;
+  min-width: 0;
 }
 
 .depth-bar {
@@ -523,8 +524,10 @@ body {
 
 .depth-lbl {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* 8-Band Probability Spectrum (A..H) Visualizer for Data/Sound -> Word Pipeline */

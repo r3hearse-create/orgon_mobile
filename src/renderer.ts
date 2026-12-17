@@ -452,7 +452,7 @@ export class WaveHybridRenderer {
 
     for (let i = 0; i < total && segs < MAX_GL_SEGMENTS; i += step) {
       const bId = useActive ? net.activeBranchIds[i] : i;
-      if (brZ[bId] > opts.maxDepthFilter) continue;
+      if (Math.abs(brZ[bId]) > opts.maxDepthFilter) continue;
 
       const sId = brSrc[bId];
       const dId = brDst[bId];
@@ -505,7 +505,7 @@ export class WaveHybridRenderer {
         r = 0.0;
         g = 0.62;
         b = 0.0;
-      } else if (brZ[bId] >= 3) {
+      } else if (Math.abs(brZ[bId]) >= 3) {
         r = 0.0;
         g = 0.0;
         b = 0.0;
@@ -560,7 +560,7 @@ export class WaveHybridRenderer {
     ctx.lineWidth = 1.25;
     for (let i = 0; i < total && drawn < cap; i += step) {
       const bId = useActive ? net.activeBranchIds[i] : i;
-      if (net.brZ[bId] > opts.maxDepthFilter) continue;
+      if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
       const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
       const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
       const flags = net.brFlags[bId];
@@ -638,7 +638,7 @@ export class WaveHybridRenderer {
       for (let i = 0; i < activeN && shown < maxGlyphBranches; i += stride) {
         const bId = net.activeBranchIds[i];
         if (bId === opts.selectedBranchId) continue;
-        if (net.brZ[bId] > opts.maxDepthFilter) continue;
+        if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
         if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.8) continue;
 
         const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
@@ -666,7 +666,7 @@ export class WaveHybridRenderer {
     const tStep = totalT - portEnd > maxHubs * 4 ? Math.ceil((totalT - portEnd) / (maxHubs * 4)) : 1;
 
     for (let tId = portEnd; tId < totalT && drawnHubs < maxHubs; tId += tStep) {
-      if (net.termZ[tId] > opts.maxDepthFilter) continue;
+      if (Math.abs(net.termZ[tId]) > opts.maxDepthFilter) continue;
       const fanIn = net.termFanIn[tId];
       const isSel = opts.selectedTerminalId === tId;
       if (!isSel && fanIn < 2 && opts.zoom < 2.2) continue;
@@ -1115,7 +1115,7 @@ export class WaveHybridRenderer {
 
     for (let i = 0; i < activeN; i += stride) {
       const bId = net.activeBranchIds[i];
-      if (net.brZ[bId] > opts.maxDepthFilter) continue;
+      if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
 
       const dId = net.brDst[bId];
       const p1 = this.worldToScreen(net.termX[dId], net.termY[dId], W, H, opts);

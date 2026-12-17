@@ -271,10 +271,10 @@ export class BitBoardEngine {
   }
 
   /**
-   * Combine ALL active layer predictions (z = 0..15) into ONE unified 1-bit Internal World resonance profile.
+   * Combine active layer predictions across signed depth z in [-64..+64] into ONE unified 1-bit Internal World resonance profile.
    * - weighted_maj: Confidence-weighted multi-scale majority interference (coherent layers reinforce; disagreement carves crisp moiré)
-   * - shells: Concentric depth shells mapping z=0 (center motor core) -> z=15 (outer deep crystal rim) with XOR boundary moiré
-   * - xor: Pure multi-layer XOR superposition across all active layers
+   * - shells: Concentric depth shells mapping z=0 (center motor core) -> |z|=64 (outer deep crystal rim) with XOR boundary moiré
+   * - xor: Pure multi-layer XOR superposition across representative active layers
    */
   synthesizeInternalWorld(
     layers: readonly InternalLayerInput[],
@@ -290,7 +290,24 @@ export class BitBoardEngine {
     const lutMax = lut.length - 1;
     const drift = phaseDrift & 255;
 
-    // Compile only active layers with non-empty word content (up to 16 layers)
+    // Filter populated layers and subsample up to 17 evenly spaced layers across [-64..+64] to keep 60fps on mobile
+    const populated: InternalLayerInput[] = [];
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i];
+      if (L.word && L.word.trim()) populated.push(L);
+    }
+
+    const MAX_FUSION_LAYERS = 17;
+    const chosen: InternalLayerInput[] = [];
+    if (populated.length <= MAX_FUSION_LAYERS) {
+      for (let i = 0; i < populated.length; i++) chosen.push(populated[i]);
+    } else {
+      const stride = (populated.length - 1) / (MAX_FUSION_LAYERS - 1);
+      for (let k = 0; k < MAX_FUSION_LAYERS; k++) {
+        chosen.push(populated[Math.round(k * stride)]);
+      }
+    }
+
     const active: Array<{
       z: number;
       cx: number;
@@ -303,17 +320,19 @@ export class BitBoardEngine {
     }> = [];
 
     let cohSum = 0;
-    for (let i = 0; i < layers.length; i++) {
-      const L = layers[i];
-      if (!L.word || !L.word.trim()) continue;
+    for (let i = 0; i < chosen.length; i++) {
+      const L = chosen[i];
       const comp = compileWaveString(L.word, W, H);
       const reg = comp.regs[0];
       if (!reg) continue;
-      // Scale spatial frequency by depth z: surface z=0 = fine crisp ripples, deep z=15 = broad macro contours
-      const depthScale = Math.max(1, Math.round(reg.baseFreq * (1.2 - L.z * 0.045)));
-      // Place each layer's wave center on a balanced spiral around center so layers create rich radial moiré
-      const angle = (L.z * 2.399963) + (reg.phase / 255) * 0.4;
-      const offsetR = L.z === 0 ? 0 : Math.min(halfW * 0.34, 8 + L.z * 3.2);
+      // Scale spatial frequency symmetrically by |z|/64: surface z=0 = fine crisp ripples, |z|=64 = broad macro contours
+      const absZ = Math.min(64, Math.abs(L.z));
+      const depthNorm = absZ / 64;
+      const depthScale = Math.max(1, Math.round(reg.baseFreq * (1.2 - depthNorm * 0.68)));
+      // Signed spiral handedness: +z spirals clockwise, -z spirals counter-clockwise for rich chiral moiré!
+      const sign = L.z < 0 ? -1 : 1;
+      const angle = sign * (absZ * 2.399963) + (reg.phase / 255) * 0.4;
+      const offsetR = absZ === 0 ? 0 : Math.min(halfW * 0.36, 6 + depthNorm * (halfW * 0.32));
       const cx = (halfW + Math.cos(angle) * offsetR) | 0;
       const cy = (halfH + Math.sin(angle) * offsetR) | 0;
       const conf = Math.max(0.15, 1 - L.surprise);

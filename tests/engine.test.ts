@@ -29,6 +29,9 @@ import {
   CONSOLIDATION_THRESHOLD,
   DEFAULT_SNAP_RADIUS,
   FLAG_PERMANENT,
+  LAYER_COUNT,
+  LAYER_MAX,
+  LAYER_MIN,
   OCTAVE,
   ROLE_INPUT_PORT,
   ROLE_MOTOR_PORT,
@@ -106,14 +109,21 @@ test('Pure Option B INHIBIT(A, B) = A & ~B is functionally complete and silences
   assert.equal(popcount32(inhibit32(a, a)), 0);
 });
 
-test('continuous depth gradient slows signal speed and expands max length monotonically', () => {
+test('continuous symmetric ±64 depth gradient slows signal speed and expands max length monotonically by octave', () => {
+  assert.equal(LAYER_MIN, -64);
+  assert.equal(LAYER_MAX, 64);
+  assert.equal(LAYER_COUNT, 129);
   assert.equal(speedStrideForDepth(0), 1);
-  assert.ok(speedStrideForDepth(15) > speedStrideForDepth(0));
+  assert.ok(speedStrideForDepth(64) > speedStrideForDepth(0));
+  assert.equal(speedStrideForDepth(-64), speedStrideForDepth(64));
   assert.equal(maxLenForDepth(0), 4);
-  assert.equal(maxLenForDepth(15), 12);
-  for (let z = 1; z <= 15; z++) {
+  assert.equal(maxLenForDepth(64), 12);
+  assert.equal(maxLenForDepth(-64), 12);
+  for (let z = 1; z <= 64; z++) {
     assert.ok(speedStrideForDepth(z) >= speedStrideForDepth(z - 1));
     assert.ok(maxLenForDepth(z) >= maxLenForDepth(z - 1));
+    assert.equal(speedStrideForDepth(-z), speedStrideForDepth(z));
+    assert.equal(maxLenForDepth(-z), maxLenForDepth(z));
   }
 });
 
@@ -168,7 +178,7 @@ test('524k-slot Circle-Ring SoA network grows outward, snaps into convergent hub
   const catchRes = net.runCatchUp(40, 'ABC CBA A.3');
   assert.equal(catchRes.ticksRun, 40);
   assert.ok(catchRes.stats.activeBranches > 0);
-  assert.equal(catchRes.stats.depthProfile.length, 16);
+  assert.equal(catchRes.stats.depthProfile.length, LAYER_COUNT);
 
   // Binary snapshot export check
   const snap = net.exportSnapshot();
@@ -412,7 +422,7 @@ test('Defaults (Base-8 snapRadius 3/64, growthPerTick 7), Motor Fire vs Content 
   assert.ok(stats.totalMotorFires >= 1, `Expected accumulated signal fire to trigger motor ports (got ${stats.totalMotorFires})`);
 
   const snap = net.getInternalWorldSnapshot(49);
-  assert.equal(snap.layers.length, 16);
+  assert.ok(snap.layers.length >= 2 && snap.layers.length <= LAYER_COUNT, `Expected populated layers in [-64..+64] (got ${snap.layers.length})`);
   assert.equal(snap.motorPorts.length, 8);
   assert.ok(snap.terminals.length >= 16 && snap.terminals.length <= 49, `Expected individual terminals (got ${snap.terminals.length})`);
   assert.equal(new Set(snap.terminals.map((t) => t.id)).size, snap.terminals.length, 'Every terminal barcode circle must have a unique terminal ID');
@@ -575,4 +585,50 @@ test('Axiom 9: Closed-Loop 8x8 Bit-Board Spatial Error Steers Local Dendritic Sp
     leftCryst > rightCryst * 1.4,
     `Expected high-error left hemisphere to sprout significantly more terminals than zero-error right (left=${leftCryst}, right=${rightCryst})`,
   );
+});
+
+test('Signed ±64 Layer Architecture (-64..+64) stores full Int8 depth and grows bidirectionally across both hemispheres', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 16384,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 2000,
+    growthPerTick: 7,
+    seed: 6464,
+  });
+
+  // Explicit extreme layer bounds: +64 (clamps +99 -> +64) and -64 (clamps -99 -> -64)
+  const hiHop = net.addExplicitHop(net.inputPortIds[0], 0.25, 0.25, 99, [{ op: OP_APP, dir: DIR_R }], 'ABCDEF');
+  const loHop = net.addExplicitHop(net.inputPortIds[1], 0.75, 0.75, -99, [{ op: OP_ROT, dir: DIR_B }], 'FEDCBA');
+  assert.equal(net.termZ[hiHop.terminalId], 64);
+  assert.equal(net.brZ[hiHop.branchId], 64);
+  assert.equal(net.termZ[loHop.terminalId], -64);
+  assert.equal(net.brZ[loHop.branchId], -64);
+
+  // Verify binary snapshot preserves signed -64 and +64 bytes cleanly
+  const snap = net.exportSnapshot();
+  const dv = new DataView(snap.buffer);
+  const hiOff = 24 + hiHop.terminalId * 24 + 20;
+  const loOff = 24 + loHop.terminalId * 24 + 20;
+  assert.equal(dv.getInt8(hiOff), 64);
+  assert.equal(dv.getInt8(loOff), -64);
+
+  // Natural bidirectional dendritic growth populates both ascending (+z) and descending (-z) layers!
+  net.growBurst(6000, 'ABC CBA');
+  const stats = net.step('ABC CBA');
+  let posCount = 0;
+  let negCount = 0;
+  let minZ = 0;
+  let maxZ = 0;
+  for (const bin of stats.depthProfile) {
+    if (bin.terminalCount > 0) {
+      if (bin.z > 0) posCount += bin.terminalCount;
+      if (bin.z < 0) negCount += bin.terminalCount;
+      if (bin.z < minZ) minZ = bin.z;
+      if (bin.z > maxZ) maxZ = bin.z;
+    }
+  }
+  assert.ok(posCount > 20, `Expected natural positive-layer growth (+z), got ${posCount}`);
+  assert.ok(negCount > 20, `Expected natural negative-layer growth (-z), got ${negCount}`);
+  assert.ok(minZ < 0 && maxZ > 0, `Expected bidirectional layer span (minZ=${minZ}, maxZ=${maxZ})`);
 });

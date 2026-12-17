@@ -231,8 +231,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
             </div>
 
             <div class="slider-row" style="margin-top:8px;">
-              <span title="Depth Cutoff">z&le;<b id="depthCutoffVal">15</b></span>
-              <input id="depthCutoffSlider" type="range" min="0" max="15" value="15" />
+              <span title="Symmetric Layer Depth Cutoff (-64..+64)">|z|&le;<b id="depthCutoffVal">64</b></span>
+              <input id="depthCutoffSlider" type="range" min="0" max="64" value="64" />
               <span title="Bit-Board Opacity">${ICO.grid}</span>
               <input id="opacitySlider" type="range" min="0" max="100" value="48" style="max-width:120px;" />
               <span id="opacityVal" class="badge-tag">48%</span>
@@ -410,7 +410,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                   <strong id="speakMotorWord">A</strong>
                 </div>
                 <div class="trace-row">
-                  <span class="badge-tag badge-b">z15</span>
+                  <span id="speakDeepBadge" class="badge-tag badge-b">z0</span>
                   <strong id="speakDeepWord">A</strong>
                 </div>
               </div>
@@ -665,7 +665,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     boardMode: 'rgb3',
     boardOpacity: 0.48,
     showBackground: true,
-    maxDepthFilter: 15,
+    maxDepthFilter: 64,
     showVectorGraph: true,
     showGlyphs: true,
     activeOnly: false,
@@ -1022,6 +1022,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       updateSpectrumChart();
       (root.querySelector('#speakWorldWord') as HTMLElement).textContent = worldString;
       (root.querySelector('#speakMotorWord') as HTMLElement).textContent = lastStats.motorWord;
+      const deepZ = lastStats.deepestZ;
+      (root.querySelector('#speakDeepBadge') as HTMLElement).textContent =
+        `z${deepZ > 0 ? `+${deepZ}` : deepZ}`;
       (root.querySelector('#speakDeepWord') as HTMLElement).textContent = lastStats.deepestWord;
 
       const entries = rosetta.getTopEntries(8);
@@ -1073,18 +1076,59 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       (root.querySelector('#statFrozen') as HTMLElement).textContent =
         `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
 
-      // Render continuous depth gradient chart (z = 0..15)
+      // Render continuous signed depth gradient chart (-64..0..+64) grouped into 17 Base-8 octave bins
       const chart = root.querySelector('#depthChart') as HTMLElement;
-      const maxT = Math.max(1, ...lastStats.depthProfile.map((d) => d.terminalCount));
-      chart.innerHTML = lastStats.depthProfile
-        .map((d) => {
-          const pct = Math.max(4, Math.round((d.terminalCount / maxT) * 100));
+      const octaveBins: Array<{
+        label: string;
+        rangeLabel: string;
+        centerZ: number;
+        count: number;
+        surpSum: number;
+        surpN: number;
+        speed: number;
+        maxLen: number;
+      }> = [];
+      for (let b = -8; b <= 8; b++) {
+        const zLo = b === 0 ? 0 : b < 0 ? b * 8 : (b - 1) * 8 + 1;
+        const zHi = b === 0 ? 0 : b < 0 ? (b + 1) * 8 - 1 : b * 8;
+        const centerZ = b * 8;
+        octaveBins.push({
+          label: b === 0 ? '0' : b % 2 === 0 ? `${centerZ > 0 ? '+' : ''}${centerZ}` : '',
+          rangeLabel: b === 0 ? 'z=0' : `z=${zLo}..${zHi}`,
+          centerZ,
+          count: 0,
+          surpSum: 0,
+          surpN: 0,
+          speed: speedStrideForDepth(centerZ),
+          maxLen: maxLenForDepth(centerZ),
+        });
+      }
+      for (const d of lastStats.depthProfile) {
+        const idx = d.z === 0 ? 8 : d.z < 0 ? 8 - Math.ceil(Math.abs(d.z) / 8) : 8 + Math.ceil(d.z / 8);
+        const bin = octaveBins[Math.max(0, Math.min(16, idx))];
+        bin.count += d.terminalCount;
+        if (d.avgSurprise > 0) {
+          bin.surpSum += d.avgSurprise;
+          bin.surpN++;
+        }
+      }
+      const maxT = Math.max(1, ...octaveBins.map((b) => b.count));
+      chart.innerHTML = octaveBins
+        .map((b) => {
+          const pct = b.count > 0 ? Math.max(6, Math.round((b.count / maxT) * 100)) : 2;
+          const avgSurp = b.surpN > 0 ? b.surpSum / b.surpN : 0;
           const col =
-            d.z === 0 ? '#00B800' : d.avgSurprise > 0.25 ? '#FF0000' : d.z >= 8 ? '#000000' : '#0000FF';
+            b.centerZ === 0
+              ? '#00B800'
+              : avgSurp > 0.25
+                ? '#FF0000'
+                : b.centerZ < 0
+                  ? '#000000'
+                  : '#0000FF';
           return `
-            <div class="depth-col" title="z=${d.z}: ${d.terminalCount} terminals · speed 1/${d.speedStride} · maxLen ${d.maxLen}">
+            <div class="depth-col" title="${b.rangeLabel}: ${b.count} terminals · speed 1/${b.speed} · maxLen ${b.maxLen}">
               <div class="depth-bar" style="height:${pct}%;background:${col};"></div>
-              <div class="depth-lbl">${d.z}</div>
+              <div class="depth-lbl">${b.label}</div>
             </div>
           `;
         })
@@ -1865,7 +1909,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     let bestT = 0;
     let bestScore = -1;
     for (let i = 0; i < net.termCount; i++) {
-      const sc = net.termFanIn[i] * 4 + net.termZ[i];
+      const sc = net.termFanIn[i] * 4 + Math.abs(net.termZ[i]);
       if (sc > bestScore) {
         bestScore = sc;
         bestT = i;

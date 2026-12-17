@@ -505,11 +505,11 @@ body {
   margin-top: 4px;
 }
 
-/* Continuous Depth Gradient Bar Chart (z = 0..15) */
+/* Continuous Signed Depth Gradient Bar Chart (z = -64..0..+64 in 17 Base-8 octave bins) */
 .depth-chart {
   display: grid;
-  grid-template-columns: repeat(16, minmax(0, 1fr));
-  gap: 3px;
+  grid-template-columns: repeat(17, minmax(0, 1fr));
+  gap: 2px;
   align-items: end;
   height: 92px;
   padding: 8px 6px 4px;
@@ -526,6 +526,7 @@ body {
   justify-content: flex-end;
   height: 100%;
   gap: 2px;
+  min-width: 0;
 }
 
 .depth-bar {
@@ -538,8 +539,10 @@ body {
 
 .depth-lbl {
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 800;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* 8-Band Probability Spectrum (A..H) Visualizer for Data/Sound -> Word Pipeline */
@@ -1924,17 +1927,34 @@ class BitBoardEngine {
         const lut = this.sqrtLut;
         const lutMax = lut.length - 1;
         const drift = phaseDrift & 255;
-        const active = [];
-        let cohSum = 0;
+        const populated = [];
         for(let i = 0; i < layers.length; i++){
             const L = layers[i];
-            if (!L.word || !L.word.trim()) continue;
+            if (L.word && L.word.trim()) populated.push(L);
+        }
+        const MAX_FUSION_LAYERS = 17;
+        const chosen = [];
+        if (populated.length <= MAX_FUSION_LAYERS) {
+            for(let i = 0; i < populated.length; i++)chosen.push(populated[i]);
+        } else {
+            const stride = (populated.length - 1) / (MAX_FUSION_LAYERS - 1);
+            for(let k = 0; k < MAX_FUSION_LAYERS; k++){
+                chosen.push(populated[Math.round(k * stride)]);
+            }
+        }
+        const active = [];
+        let cohSum = 0;
+        for(let i = 0; i < chosen.length; i++){
+            const L = chosen[i];
             const comp = compileWaveString(L.word, W, H);
             const reg = comp.regs[0];
             if (!reg) continue;
-            const depthScale = Math.max(1, Math.round(reg.baseFreq * (1.2 - L.z * 0.045)));
-            const angle = L.z * 2.399963 + reg.phase / 255 * 0.4;
-            const offsetR = L.z === 0 ? 0 : Math.min(halfW * 0.34, 8 + L.z * 3.2);
+            const absZ = Math.min(64, Math.abs(L.z));
+            const depthNorm = absZ / 64;
+            const depthScale = Math.max(1, Math.round(reg.baseFreq * (1.2 - depthNorm * 0.68)));
+            const sign = L.z < 0 ? -1 : 1;
+            const angle = sign * (absZ * 2.399963) + reg.phase / 255 * 0.4;
+            const offsetR = absZ === 0 ? 0 : Math.min(halfW * 0.36, 6 + depthNorm * (halfW * 0.32));
             const cx = halfW + Math.cos(angle) * offsetR | 0;
             const cy = halfH + Math.sin(angle) * offsetR | 0;
             const conf = Math.max(0.15, 1 - L.surprise);
@@ -2128,11 +2148,23 @@ const TRUST_MAX = OCTAVE_SQ;
 const TRUST_INIT = OCTAVE_SQ >> 1;
 const TRUST_PRUNE = OCTAVE;
 const TRUST_PERM_FLOOR = 6 * OCTAVE;
+const LAYER_MIN = -OCTAVE_SQ;
+const LAYER_MAX = OCTAVE_SQ;
+const LAYER_COUNT = LAYER_MAX - LAYER_MIN + 1;
+const LAYER_ZERO_IDX = -LAYER_MIN;
+function clampDepth(z) {
+    return Math.max(LAYER_MIN, Math.min(LAYER_MAX, z | 0));
+}
+function depthToIdx(z) {
+    return clampDepth(z) + LAYER_ZERO_IDX;
+}
 function maxLenForDepth(z) {
-    return Math.min(MAX_PACKED_SYMS, 4 + Math.floor((z & 15) * 0.55));
+    const az = Math.min(LAYER_MAX, Math.abs(z | 0));
+    return Math.min(MAX_PACKED_SYMS, 4 + (az >> 3));
 }
 function speedStrideForDepth(z) {
-    return 1 + ((z & 15) >> 1);
+    const az = Math.min(LAYER_MAX, Math.abs(z | 0));
+    return 1 + (az >> 3);
 }
 function createRng(seed) {
     let a = seed >>> 0;
@@ -2225,14 +2257,15 @@ class WaveSoANetwork {
     rng;
     lastMotorWord = 'A';
     lastDeepestWord = 'A';
+    lastDeepestZ = 0;
     lastAvgSurprise = 0.5;
     lastChunkError = null;
-    depthTermCounts = new Uint32Array(16);
-    depthSurpriseSum = new Float32Array(16);
-    depthSurpriseN = new Uint32Array(16);
-    depthBestTerm = new Int32Array(16);
-    depthBestErr = new Uint8Array(16);
-    depthActiveCount = new Uint32Array(16);
+    depthTermCounts = new Uint32Array(LAYER_COUNT);
+    depthSurpriseSum = new Float32Array(LAYER_COUNT);
+    depthSurpriseN = new Uint32Array(LAYER_COUNT);
+    depthBestTerm = new Int32Array(LAYER_COUNT);
+    depthBestErr = new Uint8Array(LAYER_COUNT);
+    depthActiveCount = new Uint32Array(LAYER_COUNT);
     constructor(config = {}){
         this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
         this.portLayout = config.portLayout ?? 'circle';
@@ -2246,7 +2279,7 @@ class WaveSoANetwork {
         this.termX = new Float32Array(N);
         this.termY = new Float32Array(N);
         this.termAngle = new Float32Array(N);
-        this.termZ = new Uint8Array(N);
+        this.termZ = new Int8Array(N);
         this.termDir = new Int8Array(N);
         this.termRole = new Uint8Array(N);
         this.termPredLo = new Uint32Array(N);
@@ -2289,7 +2322,7 @@ class WaveSoANetwork {
         this.brConsolidation = new Uint8Array(N);
         this.brEligibility = new Uint8Array(N);
         this.brFlags = new Uint8Array(N);
-        this.brZ = new Uint8Array(N);
+        this.brZ = new Int8Array(N);
         this.brPulse = new Uint8Array(N);
         this.cellHead = new Int32Array(GRID_CELLS);
         this.cellHead.fill(-1);
@@ -2344,7 +2377,7 @@ class WaveSoANetwork {
     addTerminal(x, y, angle, z, dir, role, predLo, predHi, predLen, predMask) {
         if (this.termCount >= this.maxNodes) return -1;
         const id = this.termCount++;
-        const zClamped = Math.max(0, Math.min(15, z));
+        const zClamped = clampDepth(z);
         this.termX[id] = x;
         this.termY[id] = y;
         this.termAngle[id] = angle;
@@ -2364,7 +2397,7 @@ class WaveSoANetwork {
         this.termFirstIn[id] = -1;
         this.termFirstOut[id] = -1;
         this.termLastHopTick[id] = this.tick;
-        this.depthTermCounts[zClamped]++;
+        this.depthTermCounts[depthToIdx(zClamped)]++;
         this.insertTerminalIntoGrid(id);
         if (role === ROLE_CRYSTALLIZED) this.crystallizedCount++;
         return id;
@@ -2374,7 +2407,7 @@ class WaveSoANetwork {
         const id = this.branchCount++;
         this.brSrc[id] = srcId;
         this.brDst[id] = dstId;
-        this.brZ[id] = Math.max(0, Math.min(15, z));
+        this.brZ[id] = clampDepth(z);
         this.brGenomeLo[id] = genLo >>> 0;
         this.brGenomeHi[id] = genHi >>> 0;
         this.brGenomeLen[id] = Math.max(1, Math.min(16, genLen));
@@ -2472,7 +2505,7 @@ class WaveSoANetwork {
         const pZ = this.termZ[parentId];
         const pDir = this.termDir[parentId];
         const pRole = this.termRole[parentId];
-        const nextZ = pRole === ROLE_INPUT_PORT ? 0 : Math.max(0, Math.min(15, pZ + (pDir !== 0 ? pDir : this.rng() < 0.75 ? 1 : -1)));
+        const nextZ = pRole === ROLE_INPUT_PORT ? 0 : clampDepth(pZ + (pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1));
         const spread = (this.rng() - 0.5) * (Math.PI / 3.5);
         let angle = pAngle + spread;
         if (this.portLayout === 'circle') {
@@ -2484,7 +2517,8 @@ class WaveSoANetwork {
             angle = (this.rng() - 0.5) * Math.PI * 0.625;
         }
         const baseStep = RING_RADIUS * 0.25;
-        const stepDist = baseStep * (0.75 + this.rng() * (1 - nextZ / 32));
+        const absZ = Math.abs(nextZ);
+        const stepDist = baseStep * (0.75 + this.rng() * (1 - absZ / (LAYER_MAX * 2)));
         const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
         const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
         const seedLo = pRole === ROLE_INPUT_PORT ? worldPackedLo : this.termSurpriseMask[parentId] !== 0 ? surpriseMaskToPackedWord(this.termSurpriseMask[parentId]).lo : this.termArrLo[parentId];
@@ -2494,7 +2528,7 @@ class WaveSoANetwork {
         const maxLen = maxLenForDepth(nextZ);
         evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
         let dstId = -1;
-        if (nextZ === 0 && pDir < 0 && this.motorPortIds.length > 0 && this.rng() < 3 / OCTAVE) {
+        if (nextZ === 0 && pZ !== 0 && this.motorPortIds.length > 0 && this.rng() < 3 / OCTAVE) {
             let bestM = this.motorPortIds[0];
             let bestD = 999;
             for(let i = 0; i < this.motorPortIds.length; i++){
@@ -2512,7 +2546,7 @@ class WaveSoANetwork {
             if (dstId !== -1) {
                 this.snappedCount++;
             } else {
-                const conductDir = _evalOut.slope >= 0 ? 1 : -1;
+                const conductDir = _evalOut.slope > 0 ? 1 : _evalOut.slope < 0 ? -1 : nextZ !== 0 ? nextZ > 0 ? 1 : -1 : this.rng() < 0.5 ? 1 : -1;
                 dstId = this.addTerminal(nx, ny, angle, nextZ, conductDir, ROLE_CRYSTALLIZED, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
                 if (dstId === -1) return -1;
             }
@@ -2672,10 +2706,10 @@ class WaveSoANetwork {
                 bestAnySurprise = this.termSurpriseBits[mId];
                 bestAnyMotorId = mId;
             }
-            this.depthActiveCount[0]++;
-            if (this.termSurpriseBits[mId] <= this.depthBestErr[0]) {
-                this.depthBestErr[0] = this.termSurpriseBits[mId];
-                this.depthBestTerm[0] = mId;
+            this.depthActiveCount[LAYER_ZERO_IDX]++;
+            if (this.termSurpriseBits[mId] <= this.depthBestErr[LAYER_ZERO_IDX]) {
+                this.depthBestErr[LAYER_ZERO_IDX] = this.termSurpriseBits[mId];
+                this.depthBestTerm[LAYER_ZERO_IDX] = mId;
             }
         }
         const touchedTerminals = new Set();
@@ -2684,6 +2718,7 @@ class WaveSoANetwork {
             const bId = this.waveCur[i];
             if (touchedMotorBranches.has(bId)) continue;
             const z = this.brZ[bId];
+            const zIdx = depthToIdx(z);
             const stride = speedStrideForDepth(z);
             if (this.tick % stride !== 0) {
                 if (deferredNext.length < budget) deferredNext.push(bId);
@@ -2693,8 +2728,8 @@ class WaveSoANetwork {
             const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
             surpriseSum += relRatio;
             if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
-            this.depthSurpriseSum[z] += relRatio;
-            this.depthSurpriseN[z]++;
+            this.depthSurpriseSum[zIdx] += relRatio;
+            this.depthSurpriseN[zIdx]++;
             this.forwardBranchSignal(bId);
             this.brPulse[bId] = 255;
             this.activeBranchIds[activeCount++] = bId;
@@ -2709,15 +2744,22 @@ class WaveSoANetwork {
                 this.waveNext[this.waveNextCount++] = bId;
             }
         }
+        let deepestActiveId = -1;
+        let deepestAbsZ = -1;
         for (const tId of touchedTerminals){
             this.resolveConvergentTerminal(tId);
             this.commitWinningPrediction(tId);
             this.termLastHopTick[tId] = stamp;
-            const tz = this.termZ[tId] & 15;
-            this.depthActiveCount[tz]++;
-            if (this.termSurpriseBits[tId] <= this.depthBestErr[tz]) {
-                this.depthBestErr[tz] = this.termSurpriseBits[tId];
-                this.depthBestTerm[tz] = tId;
+            const tz = this.termZ[tId];
+            const tzIdx = depthToIdx(tz);
+            this.depthActiveCount[tzIdx]++;
+            if (this.termSurpriseBits[tId] <= this.depthBestErr[tzIdx]) {
+                this.depthBestErr[tzIdx] = this.termSurpriseBits[tId];
+                this.depthBestTerm[tzIdx] = tId;
+            }
+            if (Math.abs(tz) >= deepestAbsZ) {
+                deepestAbsZ = Math.abs(tz);
+                deepestActiveId = tId;
             }
             this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
         }
@@ -2755,7 +2797,8 @@ class WaveSoANetwork {
             this.lastMotorWord = unpackWordGroup(this.termArrLo[activeMotorId], this.termArrHi[activeMotorId], this.termArrLen[activeMotorId]);
         }
         if (this.termCount > 0) {
-            const deepId = this.termCount - 1;
+            const deepId = deepestActiveId !== -1 ? deepestActiveId : this.termCount - 1;
+            this.lastDeepestZ = this.termZ[deepId];
             this.lastDeepestWord = unpackWordGroup(this.termArrLo[deepId], this.termArrHi[deepId], this.termArrLen[deepId]);
         }
         return this.getStats();
@@ -2957,7 +3000,7 @@ class WaveSoANetwork {
             dv.setUint32(off + 8, this.termPredLo[i], true);
             dv.setUint32(off + 12, this.termPredHi[i], true);
             dv.setUint32(off + 16, this.termPredMask[i], true);
-            dv.setUint8(off + 20, this.termZ[i]);
+            dv.setInt8(off + 20, this.termZ[i]);
             dv.setInt8(off + 21, this.termDir[i]);
             dv.setUint8(off + 22, this.termRole[i]);
             dv.setUint8(off + 23, this.termPredLen[i]);
@@ -2971,7 +3014,7 @@ class WaveSoANetwork {
             dv.setUint8(off + 16, this.brGenomeLen[i]);
             dv.setUint8(off + 17, this.brTrust[i]);
             dv.setUint8(off + 18, this.brFlags[i]);
-            dv.setUint8(off + 19, this.brZ[i]);
+            dv.setInt8(off + 19, this.brZ[i]);
             dv.setUint32(off + 20, this.brOutMask[i], true);
             off += 24;
         }
@@ -3065,20 +3108,23 @@ class WaveSoANetwork {
     getInternalWorldSnapshot(maxTerminals = 49) {
         const layers = [];
         let maxAct = 1;
-        for(let z = 0; z < 16; z++){
-            if (this.depthActiveCount[z] > maxAct) maxAct = this.depthActiveCount[z];
+        for(let idx = 0; idx < LAYER_COUNT; idx++){
+            if (this.depthActiveCount[idx] > maxAct) maxAct = this.depthActiveCount[idx];
         }
         const masterWords = [];
         const seenWords = new Set();
         let cohSum = 0;
         let cohN = 0;
-        for(let z = 0; z < 16; z++){
-            const tid = this.depthBestTerm[z];
+        for(let idx = 0; idx < LAYER_COUNT; idx++){
+            const z = idx + LAYER_MIN;
+            const tid = this.depthBestTerm[idx];
             const hasTerm = tid >= 0 && tid < this.termCount;
+            const tCount = this.depthTermCounts[idx];
+            if (!hasTerm && tCount === 0 && z !== 0) continue;
             const word = hasTerm ? unpackWordGroup(this.termArrLo[tid], this.termArrHi[tid], this.termArrLen[tid]) : '';
             const predWord = hasTerm ? unpackWordGroup(this.termPredLo[tid], this.termPredHi[tid], this.termPredLen[tid]) : '';
-            const surprise = this.depthSurpriseN[z] > 0 ? this.depthSurpriseSum[z] / this.depthSurpriseN[z] : hasTerm ? this.termSurpriseBits[tid] / 32 : 0;
-            const energy = Math.min(1, this.depthActiveCount[z] / maxAct);
+            const surprise = this.depthSurpriseN[idx] > 0 ? this.depthSurpriseSum[idx] / this.depthSurpriseN[idx] : hasTerm ? this.termSurpriseBits[tid] / 32 : 0;
+            const energy = Math.min(1, this.depthActiveCount[idx] / maxAct);
             layers.push({
                 z,
                 terminalId: hasTerm ? tid : -1,
@@ -3086,7 +3132,7 @@ class WaveSoANetwork {
                 predWord,
                 surprise,
                 energy,
-                terminalCount: this.depthTermCounts[z]
+                terminalCount: tCount
             });
             if (hasTerm && word) {
                 cohSum += Math.max(0, 1 - surprise);
@@ -3168,13 +3214,14 @@ class WaveSoANetwork {
         const brainBytesAllocated = this.maxNodes * (58 + 44);
         const brainBytesUsed = this.termCount * 58 + this.branchCount * 44;
         const depthProfile = [];
-        for(let z = 0; z < 16; z++){
+        for(let idx = 0; idx < LAYER_COUNT; idx++){
+            const z = idx + LAYER_MIN;
             depthProfile.push({
                 z,
                 speedStride: speedStrideForDepth(z),
                 maxLen: maxLenForDepth(z),
-                terminalCount: this.depthTermCounts[z],
-                avgSurprise: this.depthSurpriseN[z] > 0 ? this.depthSurpriseSum[z] / this.depthSurpriseN[z] : 0
+                terminalCount: this.depthTermCounts[idx],
+                avgSurprise: this.depthSurpriseN[idx] > 0 ? this.depthSurpriseSum[idx] / this.depthSurpriseN[idx] : 0
             });
         }
         return {
@@ -3197,6 +3244,7 @@ class WaveSoANetwork {
             motorFiredMask: this.motorFiredMask,
             totalMotorFires: this.totalMotorFires,
             deepestWord: this.lastDeepestWord,
+            deepestZ: this.lastDeepestZ,
             depthProfile
         };
     }
@@ -4556,7 +4604,7 @@ class WaveHybridRenderer {
         const maxY = 0.5 - opts.panY / opts.zoom + halfSpanY;
         for(let i = 0; i < total && segs < MAX_GL_SEGMENTS; i += step){
             const bId = useActive ? net.activeBranchIds[i] : i;
-            if (brZ[bId] > opts.maxDepthFilter) continue;
+            if (Math.abs(brZ[bId]) > opts.maxDepthFilter) continue;
             const sId = brSrc[bId];
             const dId = brDst[bId];
             const x0 = tX[sId];
@@ -4598,7 +4646,7 @@ class WaveHybridRenderer {
                 r = 0.0;
                 g = 0.62;
                 b = 0.0;
-            } else if (brZ[bId] >= 3) {
+            } else if (Math.abs(brZ[bId]) >= 3) {
                 r = 0.0;
                 g = 0.0;
                 b = 0.0;
@@ -4641,7 +4689,7 @@ class WaveHybridRenderer {
         ctx.lineWidth = 1.25;
         for(let i = 0; i < total && drawn < cap; i += step){
             const bId = useActive ? net.activeBranchIds[i] : i;
-            if (net.brZ[bId] > opts.maxDepthFilter) continue;
+            if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
             const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
             const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
             const flags = net.brFlags[bId];
@@ -4697,7 +4745,7 @@ class WaveHybridRenderer {
             for(let i = 0; i < activeN && shown < maxGlyphBranches; i += stride){
                 const bId = net.activeBranchIds[i];
                 if (bId === opts.selectedBranchId) continue;
-                if (net.brZ[bId] > opts.maxDepthFilter) continue;
+                if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
                 if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.8) continue;
                 const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
                 const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
@@ -4715,7 +4763,7 @@ class WaveHybridRenderer {
         const portEnd = net.inputPortIds.length + net.motorPortIds.length;
         const tStep = totalT - portEnd > maxHubs * 4 ? Math.ceil((totalT - portEnd) / (maxHubs * 4)) : 1;
         for(let tId = portEnd; tId < totalT && drawnHubs < maxHubs; tId += tStep){
-            if (net.termZ[tId] > opts.maxDepthFilter) continue;
+            if (Math.abs(net.termZ[tId]) > opts.maxDepthFilter) continue;
             const fanIn = net.termFanIn[tId];
             const isSel = opts.selectedTerminalId === tId;
             if (!isSel && fanIn < 2 && opts.zoom < 2.2) continue;
@@ -5049,7 +5097,7 @@ class WaveHybridRenderer {
         const stride = activeN > 4000 ? Math.ceil(activeN / 4000) : 1;
         for(let i = 0; i < activeN; i += stride){
             const bId = net.activeBranchIds[i];
-            if (net.brZ[bId] > opts.maxDepthFilter) continue;
+            if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
             const dId = net.brDst[bId];
             const p1 = this.worldToScreen(net.termX[dId], net.termY[dId], W, H, opts);
             const td = Math.hypot(clickX - p1.x, clickY - p1.y);
@@ -5229,8 +5277,8 @@ function mountWaveCpuV2(root) {
               </div>
             </div>
             <div class="slider-row" style="margin-top:8px;">
-              <span title="Depth Cutoff">z&le;<b id="depthCutoffVal">15</b></span>
-              <input id="depthCutoffSlider" type="range" min="0" max="15" value="15" />
+              <span title="Symmetric Layer Depth Cutoff (-64..+64)">|z|&le;<b id="depthCutoffVal">64</b></span>
+              <input id="depthCutoffSlider" type="range" min="0" max="64" value="64" />
               <span title="Bit-Board Opacity">${ICO.grid}</span>
               <input id="opacitySlider" type="range" min="0" max="100" value="48" style="max-width:120px;" />
               <span id="opacityVal" class="badge-tag">48%</span>
@@ -5392,7 +5440,7 @@ function mountWaveCpuV2(root) {
                   <strong id="speakMotorWord">A</strong>
                 </div>
                 <div class="trace-row">
-                  <span class="badge-tag badge-b">z15</span>
+                  <span id="speakDeepBadge" class="badge-tag badge-b">z0</span>
                   <strong id="speakDeepWord">A</strong>
                 </div>
               </div>
@@ -5628,7 +5676,7 @@ function mountWaveCpuV2(root) {
         boardMode: 'rgb3',
         boardOpacity: 0.48,
         showBackground: true,
-        maxDepthFilter: 15,
+        maxDepthFilter: 64,
         showVectorGraph: true,
         showGlyphs: true,
         activeOnly: false,
@@ -5919,6 +5967,8 @@ function mountWaveCpuV2(root) {
             updateSpectrumChart();
             root.querySelector('#speakWorldWord').textContent = worldString;
             root.querySelector('#speakMotorWord').textContent = lastStats.motorWord;
+            const deepZ = lastStats.deepestZ;
+            root.querySelector('#speakDeepBadge').textContent = `z${deepZ > 0 ? `+${deepZ}` : deepZ}`;
             root.querySelector('#speakDeepWord').textContent = lastStats.deepestWord;
             const entries = rosetta.getTopEntries(8);
             const tbody = root.querySelector('#rosettaBody');
@@ -5958,14 +6008,40 @@ function mountWaveCpuV2(root) {
             root.querySelector('#statHubs').textContent = `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
             root.querySelector('#statFrozen').textContent = `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
             const chart = root.querySelector('#depthChart');
-            const maxT = Math.max(1, ...lastStats.depthProfile.map((d)=>d.terminalCount));
-            chart.innerHTML = lastStats.depthProfile.map((d)=>{
-                const pct = Math.max(4, Math.round(d.terminalCount / maxT * 100));
-                const col = d.z === 0 ? '#00B800' : d.avgSurprise > 0.25 ? '#FF0000' : d.z >= 8 ? '#000000' : '#0000FF';
+            const octaveBins = [];
+            for(let b = -8; b <= 8; b++){
+                const zLo = b === 0 ? 0 : b < 0 ? b * 8 : (b - 1) * 8 + 1;
+                const zHi = b === 0 ? 0 : b < 0 ? (b + 1) * 8 - 1 : b * 8;
+                const centerZ = b * 8;
+                octaveBins.push({
+                    label: b === 0 ? '0' : b % 2 === 0 ? `${centerZ > 0 ? '+' : ''}${centerZ}` : '',
+                    rangeLabel: b === 0 ? 'z=0' : `z=${zLo}..${zHi}`,
+                    centerZ,
+                    count: 0,
+                    surpSum: 0,
+                    surpN: 0,
+                    speed: speedStrideForDepth(centerZ),
+                    maxLen: maxLenForDepth(centerZ)
+                });
+            }
+            for (const d of lastStats.depthProfile){
+                const idx = d.z === 0 ? 8 : d.z < 0 ? 8 - Math.ceil(Math.abs(d.z) / 8) : 8 + Math.ceil(d.z / 8);
+                const bin = octaveBins[Math.max(0, Math.min(16, idx))];
+                bin.count += d.terminalCount;
+                if (d.avgSurprise > 0) {
+                    bin.surpSum += d.avgSurprise;
+                    bin.surpN++;
+                }
+            }
+            const maxT = Math.max(1, ...octaveBins.map((b)=>b.count));
+            chart.innerHTML = octaveBins.map((b)=>{
+                const pct = b.count > 0 ? Math.max(6, Math.round(b.count / maxT * 100)) : 2;
+                const avgSurp = b.surpN > 0 ? b.surpSum / b.surpN : 0;
+                const col = b.centerZ === 0 ? '#00B800' : avgSurp > 0.25 ? '#FF0000' : b.centerZ < 0 ? '#000000' : '#0000FF';
                 return `
-            <div class="depth-col" title="z=${d.z}: ${d.terminalCount} terminals · speed 1/${d.speedStride} · maxLen ${d.maxLen}">
+            <div class="depth-col" title="${b.rangeLabel}: ${b.count} terminals · speed 1/${b.speed} · maxLen ${b.maxLen}">
               <div class="depth-bar" style="height:${pct}%;background:${col};"></div>
-              <div class="depth-lbl">${d.z}</div>
+              <div class="depth-lbl">${b.label}</div>
             </div>
           `;
             }).join('');
@@ -6628,7 +6704,7 @@ function mountWaveCpuV2(root) {
         let bestT = 0;
         let bestScore = -1;
         for(let i = 0; i < net.termCount; i++){
-            const sc = net.termFanIn[i] * 4 + net.termZ[i];
+            const sc = net.termFanIn[i] * 4 + Math.abs(net.termZ[i]);
             if (sc > bestScore) {
                 bestScore = sc;
                 bestT = i;
