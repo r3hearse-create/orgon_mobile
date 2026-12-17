@@ -200,13 +200,14 @@ export interface RenderOptions {
   boardMode: BoardViewMode;
   boardOpacity: number; // 0..1
   showBackground: boolean;
-  maxDepthFilter: number; // 0..15 (show branches with z <= maxDepthFilter)
+  maxDepthFilter: number; // 0..64 (show branches with |z| <= maxDepthFilter)
   showVectorGraph: boolean;
   showGlyphs: boolean;
   activeOnly: boolean;
   selectedTerminalId: number | null;
   selectedBranchId: number | null;
   barcodeStyle?: BarcodeStyle;
+  inputLevel?: number; // 0..1 live acoustic input level for IN-port pulse rings
   zoom: number; // 0.8 .. 8
   panX: number; // normalized canvas units (-0.5..0.5)
   panY: number;
@@ -703,9 +704,18 @@ export class WaveHybridRenderer {
       const firedNow = role === ROLE_MOTOR_PORT && net.termFiredTick[i] === net.tick && net.tick > 0;
       const chargeFrac =
         role === ROLE_MOTOR_PORT ? Math.min(1, net.termFireCharge[i] / MOTOR_FIRE_THRESHOLD) : 0;
-      const r = firedNow ? 10.5 : 8.5;
+      const inLevel = role === ROLE_INPUT_PORT ? Math.max(0, Math.min(1, opts.inputLevel ?? 0)) : 0;
+      const r = firedNow ? 10.5 : role === ROLE_INPUT_PORT && inLevel > 0.08 ? 8.5 + inLevel * 2.2 : 8.5;
 
       ctx.save();
+      // Live acoustic shockwave ring around IN ports whenever microphone/audio/probe sound arrives!
+      if (role === ROLE_INPUT_PORT && inLevel > 0.02) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r + 3 + inLevel * 10, 0, Math.PI * 2);
+        ctx.strokeStyle = '#FF0000';
+        ctx.lineWidth = 1.6 + inLevel * 1.4;
+        ctx.stroke();
+      }
       // Firing shockwave ring when accumulated signal fire triggers a Motor Port!
       if (firedNow) {
         ctx.beginPath();

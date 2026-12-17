@@ -336,7 +336,8 @@ body {
 }
 
 .hud-pill-tl,
-.hud-pill-br {
+.hud-pill-br,
+.hud-pill-bl {
   position: absolute;
   z-index: 5;
   background: var(--bg);
@@ -352,6 +353,35 @@ body {
 
 .hud-pill-tl { top: 10px; left: 10px; }
 .hud-pill-br { bottom: 10px; right: 10px; }
+.hud-pill-bl {
+  bottom: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 58%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.world-meter-track {
+  display: block;
+  width: 38px;
+  height: 7px;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.world-meter-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--red);
+  transition: width 60ms linear;
+}
 
 .world-footer {
   display: flex;
@@ -3900,6 +3930,7 @@ function sampleWaveformProbe(probe, timeSec) {
 class SoundToWordPipeline {
     ctx = null;
     analyser = null;
+    silentSink = null;
     fftBuf = null;
     timeBuf = null;
     micStream = null;
@@ -3913,6 +3944,7 @@ class SoundToWordPipeline {
     lastRms = 0;
     micSignalDetected = false;
     micError = null;
+    captureCount = 0;
     lastResult = encodeRatiosToWaveWord([
         0.25,
         0.2,
@@ -3934,9 +3966,15 @@ class SoundToWordPipeline {
         if (!this.analyser) {
             this.analyser = this.ctx.createAnalyser();
             this.analyser.fftSize = 1024;
-            this.analyser.smoothingTimeConstant = 0.78;
+            this.analyser.smoothingTimeConstant = 0.65;
+            this.analyser.minDecibels = -100;
+            this.analyser.maxDecibels = -20;
             this.fftBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
             this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+            this.silentSink = this.ctx.createGain();
+            this.silentSink.gain.value = 0;
+            this.analyser.connect(this.silentSink);
+            this.silentSink.connect(this.ctx.destination);
         }
         return {
             ctx: this.ctx,
@@ -3976,21 +4014,41 @@ class SoundToWordPipeline {
             };
         }
         try {
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: false,
-                    noiseSuppression: false,
-                    autoGainControl: false
-                }
-            });
             const { ctx, analyser } = this.ensureAnalyser();
-            await ctx.resume();
+            const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+            let stream;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: true
+                    }
+                });
+            } catch  {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: true
+                });
+            }
+            await resumePromise;
+            if (ctx.state === 'suspended') {
+                await ctx.resume();
+            }
             const src = ctx.createMediaStreamSource(stream);
             src.connect(analyser);
             this.micStream = stream;
             this.activeSource = src;
             this.mode = 'mic';
             this.prevRatios = null;
+            const track = stream.getAudioTracks()[0];
+            if (track) {
+                track.addEventListener('ended', ()=>{
+                    if (this.mode === 'mic') {
+                        this.micError = 'Mic stream ended by OS — tap MIC to reconnect';
+                        this.micSignalDetected = false;
+                    }
+                });
+            }
             return {
                 ok: true
             };
@@ -4015,7 +4073,7 @@ class SoundToWordPipeline {
             audioEl.crossOrigin = 'anonymous';
             const src = ctx.createMediaElementSource(audioEl);
             src.connect(analyser);
-            analyser.connect(ctx.destination);
+            src.connect(ctx.destination);
             await audioEl.play();
             this.fileObjectUrl = url;
             this.fileEl = audioEl;
@@ -4041,7 +4099,17 @@ class SoundToWordPipeline {
     }
     getTimeDomainWaveform() {
         if ((this.mode === 'mic' || this.mode === 'file') && this.analyser && this.timeBuf) {
+            if (this.ctx && this.ctx.state === 'suspended') {
+                void this.ctx.resume();
+            }
             this.analyser.getByteTimeDomainData(this.timeBuf);
+            let sqSum = 0;
+            for(let i = 0; i < this.timeBuf.length; i++){
+                const centered = (this.timeBuf[i] - 128) / 128;
+                sqSum += centered * centered;
+            }
+            const rms = Math.sqrt(sqSum / this.timeBuf.length);
+            this.lastRms = Math.min(1, rms * 5.0);
             return this.timeBuf;
         }
         return null;
@@ -4051,12 +4119,15 @@ class SoundToWordPipeline {
         let res;
         if (this.mode === 'probe') {
             const wave = sampleWaveformProbe(this.probeType, nowSec);
-            this.lastRms = 0.45;
+            this.lastRms = 0.55;
             this.micSignalDetected = true;
             res = encodeWaveformToWaveWord(wave, this.prevRatios, {
                 symbolBudget: this.symbolBudget
             });
         } else if (this.analyser && this.fftBuf && this.timeBuf) {
+            if (this.ctx && this.ctx.state === 'suspended') {
+                void this.ctx.resume();
+            }
             this.analyser.getByteTimeDomainData(this.timeBuf);
             let sqSum = 0;
             for(let i = 0; i < this.timeBuf.length; i++){
@@ -4064,22 +4135,38 @@ class SoundToWordPipeline {
                 sqSum += centered * centered;
             }
             const rms = Math.sqrt(sqSum / this.timeBuf.length);
-            this.lastRms = Math.min(1, rms * 3.5);
-            if (this.mode === 'mic' && rms < 0.0045) {
+            this.lastRms = Math.min(1, rms * 5.0);
+            if (this.mode === 'mic' && rms < 0.0008) {
                 this.micSignalDetected = false;
                 return null;
             }
             this.micSignalDetected = true;
             this.analyser.getByteFrequencyData(this.fftBuf);
             const acBins = this.fftBuf.subarray(1);
-            res = encodeWaveformToWaveWord(acBins, this.prevRatios, {
-                symbolBudget: this.symbolBudget
-            });
+            let fftPeak = 0;
+            for(let i = 0; i < acBins.length; i++){
+                if (acBins[i] > fftPeak) fftPeak = acBins[i];
+            }
+            if (fftPeak > 0) {
+                res = encodeWaveformToWaveWord(acBins, this.prevRatios, {
+                    symbolBudget: this.symbolBudget
+                });
+            } else {
+                const bipolarTime = new Float32Array(this.timeBuf.length);
+                for(let i = 0; i < this.timeBuf.length; i++){
+                    bipolarTime[i] = (this.timeBuf[i] - 128) / 128;
+                }
+                res = encodeWaveformToWaveWord(bipolarTime, this.prevRatios, {
+                    symbolBudget: this.symbolBudget,
+                    bipolar: true
+                });
+            }
         } else {
             return null;
         }
         this.prevRatios = res.ratios;
         this.lastResult = res;
+        this.captureCount++;
         return res;
     }
 }
@@ -4808,8 +4895,16 @@ class WaveHybridRenderer {
             const isSel = opts.selectedTerminalId === i;
             const firedNow = role === ROLE_MOTOR_PORT && net.termFiredTick[i] === net.tick && net.tick > 0;
             const chargeFrac = role === ROLE_MOTOR_PORT ? Math.min(1, net.termFireCharge[i] / MOTOR_FIRE_THRESHOLD) : 0;
-            const r = firedNow ? 10.5 : 8.5;
+            const inLevel = role === ROLE_INPUT_PORT ? Math.max(0, Math.min(1, opts.inputLevel ?? 0)) : 0;
+            const r = firedNow ? 10.5 : role === ROLE_INPUT_PORT && inLevel > 0.08 ? 8.5 + inLevel * 2.2 : 8.5;
             ctx.save();
+            if (role === ROLE_INPUT_PORT && inLevel > 0.02) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, r + 3 + inLevel * 10, 0, Math.PI * 2);
+                ctx.strokeStyle = '#FF0000';
+                ctx.lineWidth = 1.6 + inLevel * 1.4;
+                ctx.stroke();
+            }
             if (firedNow) {
                 ctx.beginPath();
                 ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
@@ -5219,6 +5314,7 @@ function mountWaveCpuV2(root) {
           <button type="button" class="nav-pill" data-page="lab" title="Microscope &amp; Phone PWA">${ICO.lab}</button>
         </nav>
         <div class="top-quick">
+          <button id="quickMicBtn" type="button" class="retro-btn icon-only" title="Live Mic Capture ON/OFF" aria-label="Toggle Live Mic">${ICO.mic}</button>
           <button id="playPauseBtn" type="button" class="retro-btn icon-only is-green" title="Run / Pause" aria-label="Run or Pause">${ICO.pause}</button>
           <button id="soundToggleBtn" type="button" class="retro-btn icon-only" title="Motor Audio" aria-label="Toggle Audio">${ICO.soundOff}</button>
         </div>
@@ -5266,6 +5362,11 @@ function mountWaveCpuV2(root) {
               <canvas id="glCanvas" width="640" height="640"></canvas>
               <canvas id="overlayCanvas" width="640" height="640"></canvas>
               <div id="hudTopLeft" class="hud-pill-tl">0 / 524.3K</div>
+              <div id="hudBottomLeft" class="hud-pill-bl">
+                <span id="worldInputTag" style="color:#000000;">IN</span>
+                <span class="world-meter-track"><span id="worldMeterFill" class="world-meter-fill"></span></span>
+                <span id="worldInputWord">ABC CBA A.3</span>
+              </div>
               <div id="hudBottomRight" class="hud-pill-br">1.0x</div>
               <div class="fs-controls" id="fsControls">
                 <button id="fsExitBtn" type="button" class="retro-btn icon-only is-red" title="Exit Fullscreen">${ICO.close}</button>
@@ -5697,6 +5798,7 @@ function mountWaveCpuV2(root) {
         selectedTerminalId: null,
         selectedBranchId: null,
         barcodeStyle: 'blocks',
+        inputLevel: 0,
         zoom: 1.0,
         panX: 0,
         panY: 0
@@ -5719,6 +5821,10 @@ function mountWaveCpuV2(root) {
     const miniMotor = root.querySelector('#miniMotor');
     const miniInhibit = root.querySelector('#miniInhibit');
     const worldStringInput = root.querySelector('#worldStringInput');
+    const quickMicBtn = root.querySelector('#quickMicBtn');
+    const worldInputTag = root.querySelector('#worldInputTag');
+    const worldMeterFill = root.querySelector('#worldMeterFill');
+    const worldInputWord = root.querySelector('#worldInputWord');
     const playPauseBtn = root.querySelector('#playPauseBtn');
     const soundToggleBtn = root.querySelector('#soundToggleBtn');
     function switchPage(page) {
@@ -5758,10 +5864,14 @@ function mountWaveCpuV2(root) {
                 worldString = sampled.wordString;
                 worldStringInput.value = worldString;
             }
-        } else if (autoSong && net.tick > 0 && net.tick % 24 === 0) {
-            const idx = Math.floor(net.tick / 24) % AUTO_SONG_CYCLE.length;
-            worldString = AUTO_SONG_CYCLE[idx];
-            worldStringInput.value = worldString;
+            renderOpts.inputLevel = pipeline.lastRms;
+        } else {
+            renderOpts.inputLevel = 0;
+            if (autoSong && net.tick > 0 && net.tick % 24 === 0) {
+                const idx = Math.floor(net.tick / 24) % AUTO_SONG_CYCLE.length;
+                worldString = AUTO_SONG_CYCLE[idx];
+                worldStringInput.value = worldString;
+            }
         }
         phaseDrift = phaseDrift + 2 & 255;
         board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
@@ -5930,10 +6040,52 @@ function mountWaveCpuV2(root) {
             ctx.stroke();
         }
     }
+    function updateWorldAudioHud() {
+        const pct = Math.max(0, Math.min(100, Math.round(pipeline.lastRms * 100)));
+        worldMeterFill.style.width = `${pipeline.mode === 'manual' ? 0 : Math.max(4, pct)}%`;
+        if (pipeline.mode === 'mic') {
+            if (pipeline.micSignalDetected) {
+                worldInputTag.textContent = '● MIC';
+                worldInputTag.style.color = '#00B800';
+                worldMeterFill.style.background = '#00B800';
+                quickMicBtn.className = 'retro-btn icon-only is-green';
+            } else {
+                worldInputTag.textContent = '● MIC';
+                worldInputTag.style.color = '#FF0000';
+                worldMeterFill.style.background = '#FF0000';
+                quickMicBtn.className = 'retro-btn icon-only is-red';
+            }
+            worldInputWord.textContent = worldString;
+        } else if (pipeline.micError) {
+            worldInputTag.textContent = '● MIC ERR';
+            worldInputTag.style.color = '#FF0000';
+            worldMeterFill.style.width = '0%';
+            worldInputWord.textContent = pipeline.micError.slice(0, 26);
+            quickMicBtn.className = 'retro-btn icon-only is-red';
+        } else if (pipeline.mode === 'file') {
+            worldInputTag.textContent = '● AUDIO';
+            worldInputTag.style.color = '#00B800';
+            worldMeterFill.style.background = '#00B800';
+            worldInputWord.textContent = worldString;
+            quickMicBtn.className = 'retro-btn icon-only';
+        } else if (pipeline.mode === 'probe') {
+            worldInputTag.textContent = '● WAVE';
+            worldInputTag.style.color = '#0000FF';
+            worldMeterFill.style.background = '#0000FF';
+            worldInputWord.textContent = worldString;
+            quickMicBtn.className = 'retro-btn icon-only';
+        } else {
+            worldInputTag.textContent = 'IN';
+            worldInputTag.style.color = '#000000';
+            worldInputWord.textContent = worldString;
+            quickMicBtn.className = 'retro-btn icon-only';
+        }
+    }
     function updateUI() {
         root.querySelector('#tickBadge').textContent = `T ${String(lastStats.tick).padStart(4, '0')}`;
         root.querySelector('#hudTopLeft').textContent = `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
         root.querySelector('#hudBottomRight').textContent = `${renderOpts.zoom.toFixed(1)}x · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
+        updateWorldAudioHud();
         if (activePage === 'mind') {
             const cohBadge = root.querySelector('#internalCohBadge');
             if (cohBadge) {
@@ -6553,6 +6705,25 @@ function mountWaveCpuV2(root) {
             }
         });
     };
+    quickMicBtn.addEventListener('click', async ()=>{
+        if (pipeline.mode === 'mic') {
+            pipeline.setManual();
+            probeRow.style.display = 'none';
+            setActivePipePill('manual');
+            renderOpts.inputLevel = 0;
+            drawActivePage();
+            updateUI();
+        } else {
+            probeRow.style.display = 'none';
+            setActivePipePill('mic');
+            const { ok } = await pipeline.startMic();
+            if (ok) {
+                stepSimulation(false);
+            } else {
+                updateUI();
+            }
+        }
+    });
     root.querySelectorAll('.pipe-src-btn').forEach((btn)=>{
         btn.addEventListener('click', async ()=>{
             const src = btn.getAttribute('data-src') ?? 'manual';
@@ -6808,6 +6979,9 @@ function mountWaveCpuV2(root) {
             drawMindPage(now / 1000);
         } else if (activePage === 'speak' && pipeline.mode !== 'manual') {
             renderLiveOscilloscope(now / 1000);
+        } else if (activePage === 'world' && (pipeline.mode === 'mic' || pipeline.mode === 'file')) {
+            pipeline.getTimeDomainWaveform();
+            updateWorldAudioHud();
         }
         requestAnimationFrame(frame);
     }

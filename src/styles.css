@@ -321,7 +321,8 @@ body {
 }
 
 .hud-pill-tl,
-.hud-pill-br {
+.hud-pill-br,
+.hud-pill-bl {
   position: absolute;
   z-index: 5;
   background: var(--bg);
@@ -337,6 +338,35 @@ body {
 
 .hud-pill-tl { top: 10px; left: 10px; }
 .hud-pill-br { bottom: 10px; right: 10px; }
+.hud-pill-bl {
+  bottom: 10px;
+  left: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 58%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.world-meter-track {
+  display: block;
+  width: 38px;
+  height: 7px;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.world-meter-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--red);
+  transition: width 60ms linear;
+}
 
 .world-footer {
   display: flex;

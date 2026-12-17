@@ -396,6 +396,7 @@ export function sampleWaveformProbe(probe: WaveProbeType, timeSec: number): Floa
 export class SoundToWordPipeline {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private silentSink: GainNode | null = null;
   private fftBuf: Uint8Array<ArrayBuffer> | null = null;
   private timeBuf: Uint8Array<ArrayBuffer> | null = null;
   private micStream: MediaStream | null = null;
@@ -407,9 +408,10 @@ export class SoundToWordPipeline {
   mode: 'manual' | 'mic' | 'file' | 'probe' = 'manual';
   probeType: WaveProbeType = 'bird_chirp';
   symbolBudget = 7;
-  lastRms = 0; // 0..1 hardware input level for oscilloscope & registration indicator
+  lastRms = 0; // 0..1 hardware input level for oscilloscope & WORLD level meter
   micSignalDetected = false;
   micError: string | null = null;
+  captureCount = 0; // increments every time live sound is encoded into a wave word
   lastResult: WaveContainerResult = encodeRatiosToWaveWord([0.25, 0.2, 0.15, 0, 0, 0.15, 0.18, 0.07]);
 
   private ensureAnalyser(): { ctx: AudioContext; analyser: AnalyserNode } {
@@ -425,9 +427,18 @@ export class SoundToWordPipeline {
     if (!this.analyser) {
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 1024;
-      this.analyser.smoothingTimeConstant = 0.78;
+      this.analyser.smoothingTimeConstant = 0.65;
+      this.analyser.minDecibels = -100;
+      this.analyser.maxDecibels = -20;
       this.fftBuf = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
       this.timeBuf = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
+
+      // CRITICAL for iOS Safari / Mobile WebKit: connect AnalyserNode to a 0-gain silent sink -> destination
+      // so the Web Audio pull-graph ALWAYS pulls live microphone samples without causing speaker feedback!
+      this.silentSink = this.ctx.createGain();
+      this.silentSink.gain.value = 0;
+      this.analyser.connect(this.silentSink);
+      this.silentSink.connect(this.ctx.destination);
     }
     return { ctx: this.ctx, analyser: this.analyser };
   }
@@ -465,21 +476,46 @@ export class SoundToWordPipeline {
       return { ok: false, error: this.micError };
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        },
-      });
+      // CRITICAL for mobile Safari: create & resume AudioContext synchronously inside user gesture BEFORE await getUserMedia!
       const { ctx, analyser } = this.ensureAnalyser();
-      await ctx.resume();
+      const resumePromise = ctx.state === 'suspended' ? ctx.resume() : Promise.resolve();
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+        });
+      } catch {
+        // Fallback to unconstrained audio if mobile browser rejects custom audio constraints
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+
+      await resumePromise;
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
       const src = ctx.createMediaStreamSource(stream);
       src.connect(analyser);
       this.micStream = stream;
       this.activeSource = src;
       this.mode = 'mic';
       this.prevRatios = null;
+
+      // Monitor hardware mic disconnect/mute cleanly
+      const track = stream.getAudioTracks()[0];
+      if (track) {
+        track.addEventListener('ended', () => {
+          if (this.mode === 'mic') {
+            this.micError = 'Mic stream ended by OS — tap MIC to reconnect';
+            this.micSignalDetected = false;
+          }
+        });
+      }
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Permission denied';
@@ -500,7 +536,8 @@ export class SoundToWordPipeline {
       audioEl.crossOrigin = 'anonymous';
       const src = ctx.createMediaElementSource(audioEl);
       src.connect(analyser);
-      analyser.connect(ctx.destination);
+      // Connect file source directly to speakers (analyser itself stays on silentSink so mic never feeds back!)
+      src.connect(ctx.destination);
       await audioEl.play();
       this.fileObjectUrl = url;
       this.fileEl = audioEl;
@@ -528,11 +565,21 @@ export class SoundToWordPipeline {
   }
 
   /**
-   * Read live raw time-domain waveform (0..255 centered at 128) for the oscilloscope monitor.
+   * Read live raw time-domain waveform (0..255 centered at 128) and refresh live RMS level at 60fps.
    */
   getTimeDomainWaveform(): Uint8Array | null {
     if ((this.mode === 'mic' || this.mode === 'file') && this.analyser && this.timeBuf) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
       this.analyser.getByteTimeDomainData(this.timeBuf);
+      let sqSum = 0;
+      for (let i = 0; i < this.timeBuf.length; i++) {
+        const centered = (this.timeBuf[i] - 128) / 128;
+        sqSum += centered * centered;
+      }
+      const rms = Math.sqrt(sqSum / this.timeBuf.length);
+      this.lastRms = Math.min(1, rms * 5.0);
       return this.timeBuf;
     }
     return null;
@@ -547,12 +594,15 @@ export class SoundToWordPipeline {
     let res: WaveContainerResult;
     if (this.mode === 'probe') {
       const wave = sampleWaveformProbe(this.probeType, nowSec);
-      this.lastRms = 0.45;
+      this.lastRms = 0.55;
       this.micSignalDetected = true;
       res = encodeWaveformToWaveWord(wave, this.prevRatios, {
         symbolBudget: this.symbolBudget,
       });
     } else if (this.analyser && this.fftBuf && this.timeBuf) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
       this.analyser.getByteTimeDomainData(this.timeBuf);
       let sqSum = 0;
       for (let i = 0; i < this.timeBuf.length; i++) {
@@ -560,26 +610,43 @@ export class SoundToWordPipeline {
         sqSum += centered * centered;
       }
       const rms = Math.sqrt(sqSum / this.timeBuf.length);
-      this.lastRms = Math.min(1, rms * 3.5);
+      this.lastRms = Math.min(1, rms * 5.0);
 
-      // Hardware ADC silence gate: prevent amplifying quiet electrical self-noise when no sound is present
-      if (this.mode === 'mic' && rms < 0.0045) {
+      // Gentle ADC floor: captures soft speech/ambient sound on phones without amplifying pure digital zero
+      if (this.mode === 'mic' && rms < 0.0008) {
         this.micSignalDetected = false;
         return null;
       }
 
       this.micSignalDetected = true;
       this.analyser.getByteFrequencyData(this.fftBuf);
+      // Focus on AC frequency bins (skip DC bin 0); fall back to rectified time-domain wave if FFT bins are all 0
       const acBins = this.fftBuf.subarray(1);
-      res = encodeWaveformToWaveWord(acBins, this.prevRatios, {
-        symbolBudget: this.symbolBudget,
-      });
+      let fftPeak = 0;
+      for (let i = 0; i < acBins.length; i++) {
+        if (acBins[i] > fftPeak) fftPeak = acBins[i];
+      }
+      if (fftPeak > 0) {
+        res = encodeWaveformToWaveWord(acBins, this.prevRatios, {
+          symbolBudget: this.symbolBudget,
+        });
+      } else {
+        const bipolarTime = new Float32Array(this.timeBuf.length);
+        for (let i = 0; i < this.timeBuf.length; i++) {
+          bipolarTime[i] = (this.timeBuf[i] - 128) / 128;
+        }
+        res = encodeWaveformToWaveWord(bipolarTime, this.prevRatios, {
+          symbolBudget: this.symbolBudget,
+          bipolar: true,
+        });
+      }
     } else {
       return null;
     }
 
     this.prevRatios = res.ratios;
     this.lastResult = res;
+    this.captureCount++;
     return res;
   }
 }

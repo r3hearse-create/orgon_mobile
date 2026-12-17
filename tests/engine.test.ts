@@ -696,3 +696,34 @@ test('Dense 8-16 operator chains per branch and high-inertia sticky operator per
     `Expected calm low-churn operator inertia (prunesDuring=${prunesDuring}, branches=${stats.branchCount})`,
   );
 });
+
+test('Live SoundToWordPipeline captures changing acoustic shapes into World Bit-Board and IN ports', async () => {
+  const { SoundToWordPipeline } = await import('../src/pipeline.ts');
+  const pipe = new SoundToWordPipeline();
+  const board = new BitBoardEngine(256, 256, 8, 8);
+  const net = new WaveSoANetwork({ maxNodes: 4096, portCount: 8, growthPerTick: 0, seed: 808 });
+
+  // Switch between distinct sound probes and verify captureCount, World Bit-Board bits, and IN port words all update!
+  pipe.setProbe('bird_chirp');
+  const r1 = pipe.sample(0.15);
+  assert.ok(r1 !== null && pipe.captureCount === 1);
+  board.synthesizePlane(board.world, r1.wordString, 'radial', 'XOR', 0);
+  const snapWorld1 = new Uint32Array(board.world);
+  net.step(r1.wordString);
+  const inWord1 = net.inspectTerminal(net.inputPortIds[0])?.arrivingWord;
+
+  pipe.setProbe('vowel_ah');
+  const r2 = pipe.sample(0.5);
+  assert.ok(r2 !== null && pipe.captureCount === 2);
+  board.synthesizePlane(board.world, r2.wordString, 'radial', 'XOR', 0);
+  net.step(r2.wordString);
+  const inWord2 = net.inspectTerminal(net.inputPortIds[0])?.arrivingWord;
+
+  let diffWords = 0;
+  for (let i = 0; i < board.world.length; i++) {
+    if (board.world[i] !== snapWorld1[i]) diffWords++;
+  }
+  assert.ok(r1.wordString !== r2.wordString, `Expected distinct sound shapes to encode distinct words (${r1.wordString} vs ${r2.wordString})`);
+  assert.ok(inWord1 !== inWord2, `Expected IN ports to receive live sound words (${inWord1} vs ${inWord2})`);
+  assert.ok(diffWords > 100, `Expected World Bit-Board to change visually with incoming sound (diffWords=${diffWords})`);
+});

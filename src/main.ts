@@ -152,6 +152,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         </nav>
 
         <div class="top-quick">
+          <button id="quickMicBtn" type="button" class="retro-btn icon-only" title="Live Mic Capture ON/OFF" aria-label="Toggle Live Mic">${ICO.mic}</button>
           <button id="playPauseBtn" type="button" class="retro-btn icon-only is-green" title="Run / Pause" aria-label="Run or Pause">${ICO.pause}</button>
           <button id="soundToggleBtn" type="button" class="retro-btn icon-only" title="Motor Audio" aria-label="Toggle Audio">${ICO.soundOff}</button>
         </div>
@@ -203,6 +204,11 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <canvas id="glCanvas" width="640" height="640"></canvas>
               <canvas id="overlayCanvas" width="640" height="640"></canvas>
               <div id="hudTopLeft" class="hud-pill-tl">0 / 524.3K</div>
+              <div id="hudBottomLeft" class="hud-pill-bl">
+                <span id="worldInputTag" style="color:#000000;">IN</span>
+                <span class="world-meter-track"><span id="worldMeterFill" class="world-meter-fill"></span></span>
+                <span id="worldInputWord">ABC CBA A.3</span>
+              </div>
               <div id="hudBottomRight" class="hud-pill-br">1.0x</div>
               <div class="fs-controls" id="fsControls">
                 <button id="fsExitBtn" type="button" class="retro-btn icon-only is-red" title="Exit Fullscreen">${ICO.close}</button>
@@ -672,6 +678,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     selectedTerminalId: null,
     selectedBranchId: null,
     barcodeStyle: 'blocks',
+    inputLevel: 0,
     zoom: 1.0,
     panX: 0,
     panY: 0,
@@ -693,6 +700,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const miniMotor = root.querySelector('#miniMotor') as HTMLCanvasElement;
   const miniInhibit = root.querySelector('#miniInhibit') as HTMLCanvasElement;
   const worldStringInput = root.querySelector('#worldStringInput') as HTMLInputElement;
+  const quickMicBtn = root.querySelector('#quickMicBtn') as HTMLButtonElement;
+  const worldInputTag = root.querySelector('#worldInputTag') as HTMLElement;
+  const worldMeterFill = root.querySelector('#worldMeterFill') as HTMLElement;
+  const worldInputWord = root.querySelector('#worldInputWord') as HTMLElement;
   const playPauseBtn = root.querySelector('#playPauseBtn') as HTMLButtonElement;
   const soundToggleBtn = root.querySelector('#soundToggleBtn') as HTMLButtonElement;
 
@@ -736,10 +747,14 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         worldString = sampled.wordString;
         worldStringInput.value = worldString;
       }
-    } else if (autoSong && net.tick > 0 && net.tick % 24 === 0) {
-      const idx = Math.floor(net.tick / 24) % AUTO_SONG_CYCLE.length;
-      worldString = AUTO_SONG_CYCLE[idx];
-      worldStringInput.value = worldString;
+      renderOpts.inputLevel = pipeline.lastRms;
+    } else {
+      renderOpts.inputLevel = 0;
+      if (autoSong && net.tick > 0 && net.tick % 24 === 0) {
+        const idx = Math.floor(net.tick / 24) % AUTO_SONG_CYCLE.length;
+        worldString = AUTO_SONG_CYCLE[idx];
+        worldStringInput.value = worldString;
+      }
     }
 
     phaseDrift = (phaseDrift + 2) & 255;
@@ -962,12 +977,56 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     }
   }
 
+  function updateWorldAudioHud(): void {
+    const pct = Math.max(0, Math.min(100, Math.round(pipeline.lastRms * 100)));
+    worldMeterFill.style.width = `${pipeline.mode === 'manual' ? 0 : Math.max(4, pct)}%`;
+
+    if (pipeline.mode === 'mic') {
+      if (pipeline.micSignalDetected) {
+        worldInputTag.textContent = '● MIC';
+        worldInputTag.style.color = '#00B800';
+        worldMeterFill.style.background = '#00B800';
+        quickMicBtn.className = 'retro-btn icon-only is-green';
+      } else {
+        worldInputTag.textContent = '● MIC';
+        worldInputTag.style.color = '#FF0000';
+        worldMeterFill.style.background = '#FF0000';
+        quickMicBtn.className = 'retro-btn icon-only is-red';
+      }
+      worldInputWord.textContent = worldString;
+    } else if (pipeline.micError) {
+      worldInputTag.textContent = '● MIC ERR';
+      worldInputTag.style.color = '#FF0000';
+      worldMeterFill.style.width = '0%';
+      worldInputWord.textContent = pipeline.micError.slice(0, 26);
+      quickMicBtn.className = 'retro-btn icon-only is-red';
+    } else if (pipeline.mode === 'file') {
+      worldInputTag.textContent = '● AUDIO';
+      worldInputTag.style.color = '#00B800';
+      worldMeterFill.style.background = '#00B800';
+      worldInputWord.textContent = worldString;
+      quickMicBtn.className = 'retro-btn icon-only';
+    } else if (pipeline.mode === 'probe') {
+      worldInputTag.textContent = '● WAVE';
+      worldInputTag.style.color = '#0000FF';
+      worldMeterFill.style.background = '#0000FF';
+      worldInputWord.textContent = worldString;
+      quickMicBtn.className = 'retro-btn icon-only';
+    } else {
+      worldInputTag.textContent = 'IN';
+      worldInputTag.style.color = '#000000';
+      worldInputWord.textContent = worldString;
+      quickMicBtn.className = 'retro-btn icon-only';
+    }
+  }
+
   function updateUI(): void {
     (root.querySelector('#tickBadge') as HTMLElement).textContent = `T ${String(lastStats.tick).padStart(4, '0')}`;
     (root.querySelector('#hudTopLeft') as HTMLElement).textContent =
       `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
     (root.querySelector('#hudBottomRight') as HTMLElement).textContent =
       `${renderOpts.zoom.toFixed(1)}x · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
+    updateWorldAudioHud();
 
     if (activePage === 'mind') {
       const cohBadge = root.querySelector('#internalCohBadge') as HTMLElement | null;
@@ -1716,6 +1775,27 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     });
   };
 
+  // Global top-bar one-tap Live Mic toggle (works directly from WORLD, MIND, or any tab!)
+  quickMicBtn.addEventListener('click', async () => {
+    if (pipeline.mode === 'mic') {
+      pipeline.setManual();
+      probeRow.style.display = 'none';
+      setActivePipePill('manual');
+      renderOpts.inputLevel = 0;
+      drawActivePage();
+      updateUI();
+    } else {
+      probeRow.style.display = 'none';
+      setActivePipePill('mic');
+      const { ok } = await pipeline.startMic();
+      if (ok) {
+        stepSimulation(false);
+      } else {
+        updateUI();
+      }
+    }
+  });
+
   root.querySelectorAll('.pipe-src-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const src = btn.getAttribute('data-src') ?? 'manual';
@@ -2022,6 +2102,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       drawMindPage(now / 1000);
     } else if (activePage === 'speak' && pipeline.mode !== 'manual') {
       renderLiveOscilloscope(now / 1000);
+    } else if (activePage === 'world' && (pipeline.mode === 'mic' || pipeline.mode === 'file')) {
+      pipeline.getTimeDomainWaveform();
+      updateWorldAudioHud();
     }
     requestAnimationFrame(frame);
   }
