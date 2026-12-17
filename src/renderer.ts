@@ -19,10 +19,182 @@ import {
   FLAG_FROZEN,
   FLAG_PERMANENT,
   FLAG_WINNER,
+  MOTOR_FIRE_THRESHOLD,
   ROLE_INPUT_PORT,
   ROLE_MOTOR_PORT,
+  type InternalWorldSnapshot,
   type WaveSoANetwork,
 } from './network.ts';
+
+export type BarcodeStyle = 'blocks' | 'lines' | 'dots';
+export type InternalViewMode = 'hybrid' | 'board' | 'mandala';
+
+export interface RadialBarcodeOptions {
+  style?: BarcodeStyle;
+  rotation?: number; // radians offset
+  fillCenter?: boolean; // draw crisp white open interior circle
+  halo?: boolean; // draw soft white circular backdrop behind floating barcode on busy canvas
+  centerLabel?: string; // tiny label inside open center
+  alpha?: number;
+  inkColor?: string;
+}
+
+/**
+ * Draw an authentic pure-black Circular Radial Barcode matching the radial stacked-bar / ray aesthetic.
+ * - Words separated by spaces in `wordGroup` receive distinct blank angular gaps between bar clusters!
+ * - Each base-8 octal digit (0..7) drives radial bar height (1..8 stacked segments) + bar weight parity.
+ */
+export function drawRadialBarcode(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  innerR: number,
+  outerR: number,
+  wordGroup: string,
+  opts: RadialBarcodeOptions = {},
+): void {
+  const style: BarcodeStyle = opts.style ?? 'blocks';
+  const rotation = opts.rotation ?? -Math.PI * 0.5;
+  const ink = opts.inkColor ?? '#000000';
+  const bc = wordGroupToOctalBarcode(wordGroup || 'A');
+  const digits = bc.digits.length > 0 ? bc.digits : [0];
+  const boundarySet = new Set(bc.wordBoundaries);
+  const wordCount = Math.max(1, bc.wordBoundaries.length + 1);
+
+  // Build radial slots: expand each octal digit into crisp barcode sub-bars (guard + value + bit-parity)
+  // and insert clean EMPTY angular spaces between separate words!
+  const targetMinBars = style === 'lines' ? 68 : 44;
+  const subPerDigit = Math.max(2, Math.min(28, Math.ceil(targetMinBars / Math.max(1, digits.length))));
+  const wordGapSlots = wordCount > 1 ? Math.max(3, Math.min(6, Math.round(subPerDigit * 0.85))) : 2;
+
+  // Slot value: 0 = empty angular space (word separator), 1..8 = radial bar height level
+  const slots: Array<{ level: number; weight: number }> = [];
+
+  // Origin gap at 12 o'clock so single-word rings also show their start/end cleanly
+  for (let g = 0; g < Math.max(1, wordGapSlots - 1); g++) {
+    slots.push({ level: 0, weight: 0 });
+  }
+
+  for (let di = 0; di < digits.length; di++) {
+    if (di > 0 && boundarySet.has(di)) {
+      for (let g = 0; g < wordGapSlots; g++) {
+        slots.push({ level: 0, weight: 0 });
+      }
+    }
+    const d = digits[di] & 7; // 0..7
+    const mainLevel = d + 1; // 1..8
+    for (let s = 0; s < subPerDigit; s++) {
+      const mod = s % 4;
+      if (mod === 0) {
+        const lv = Math.max(1, Math.min(8, d & 1 ? mainLevel : Math.ceil(mainLevel * 0.65)));
+        slots.push({ level: lv, weight: d & 1 ? 0.72 : 0.48 });
+      } else if (mod === 1) {
+        slots.push({ level: mainLevel, weight: 0.86 });
+      } else if (mod === 2) {
+        const bitBoost = ((d >> 1) & 1) + ((d >> 2) & 1) * 2;
+        const lv = Math.max(1, Math.min(8, Math.round((mainLevel + bitBoost + 1) * 0.58)));
+        slots.push({ level: lv, weight: d & 4 ? 0.82 : 0.52 });
+      } else {
+        const wave = ((s >> 2) & 1) ? 0.82 : 0.52;
+        const lv = Math.max(1, Math.min(8, Math.round(mainLevel * wave)));
+        slots.push({ level: lv, weight: 0.48 });
+      }
+    }
+  }
+
+  const totalSlots = Math.max(1, slots.length);
+  const stepAngle = (Math.PI * 2) / totalSlots;
+  const spanR = Math.max(4, outerR - innerR);
+
+  ctx.save();
+  if (opts.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+
+  // Optional clean white halo so floating canvas barcode stays crisp over colored dendrites
+  if (opts.halo) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, outerR + 6, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fill();
+  }
+
+  ctx.fillStyle = ink;
+  ctx.strokeStyle = ink;
+
+  if (style === 'blocks') {
+    // Stacked concentric black radial barcode blocks (matches top-center & bottom-right reference!)
+    const segStep = spanR / 8;
+    const segThick = Math.max(1.2, segStep * 0.72);
+    for (let i = 0; i < totalSlots; i++) {
+      const sl = slots[i];
+      if (!sl || sl.level <= 0) continue;
+      const aMid = rotation + (i + 0.5) * stepAngle;
+      const halfArc = stepAngle * 0.43 * sl.weight;
+      const a0 = aMid - halfArc;
+      const a1 = aMid + halfArc;
+      for (let lv = 0; lv < sl.level; lv++) {
+        const rMid = innerR + (lv + 0.5) * segStep;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rMid, a0, a1);
+        ctx.lineWidth = segThick;
+        ctx.stroke();
+      }
+    }
+  } else if (style === 'lines') {
+    // Continuous high-frequency radial black barcode lines (top-left reference — strongest optical moiré!)
+    const baseLineW = Math.max(0.8, Math.min(2.2, innerR * stepAngle * 0.55));
+    ctx.lineCap = 'butt';
+    for (let i = 0; i < totalSlots; i++) {
+      const sl = slots[i];
+      if (!sl || sl.level <= 0) continue;
+      const a = rotation + (i + 0.5) * stepAngle;
+      const r1 = innerR + (sl.level / 8) * spanR;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR);
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.lineWidth = Math.max(0.75, baseLineW * sl.weight);
+      ctx.stroke();
+    }
+  } else {
+    // Dotted / dashed radial barcode ticks (top-right & bottom-left reference!)
+    const segStep = spanR / 8;
+    const dashLen = Math.max(1.2, segStep * 0.52);
+    const lineW = Math.max(0.9, Math.min(2.2, innerR * stepAngle * 0.45));
+    for (let i = 0; i < totalSlots; i++) {
+      const sl = slots[i];
+      if (!sl || sl.level <= 0) continue;
+      const a = rotation + (i + 0.5) * stepAngle;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      ctx.lineWidth = lineW * sl.weight;
+      for (let lv = 0; lv < sl.level; lv++) {
+        const r0 = innerR + lv * segStep;
+        const r1 = r0 + dashLen;
+        ctx.beginPath();
+        ctx.moveTo(cx + ca * r0, cy + sa * r0);
+        ctx.lineTo(cx + ca * r1, cy + sa * r1);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Open white center disk (optional; disabled when overlapping tightly in Moiré Gallery!)
+  if (opts.fillCenter) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(2, innerR - 1), 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+  }
+
+  if (opts.centerLabel && innerR >= 12) {
+    ctx.fillStyle = '#000000';
+    ctx.font = `bold ${Math.max(8, Math.min(11, Math.round(innerR * 0.48)))}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(opts.centerLabel.slice(0, 7), cx, cy);
+  }
+
+  ctx.restore();
+}
 
 export interface RenderOptions {
   boardMode: BoardViewMode;
@@ -34,6 +206,7 @@ export interface RenderOptions {
   activeOnly: boolean;
   selectedTerminalId: number | null;
   selectedBranchId: number | null;
+  barcodeStyle?: BarcodeStyle;
   zoom: number; // 0.8 .. 8
   panX: number; // normalized canvas units (-0.5..0.5)
   panY: number;
@@ -42,6 +215,14 @@ export interface RenderOptions {
 export interface HitResult {
   type: 'terminal' | 'branch';
   id: number;
+}
+
+export interface GalleryCellHit {
+  z: number;
+  cx: number;
+  cy: number;
+  r: number;
+  word: string;
 }
 
 const MAX_GL_SEGMENTS = 120_000;
@@ -518,9 +699,28 @@ export class WaveHybridRenderer {
       const p = this.worldToScreen(net.termX[i], net.termY[i], W, H, opts);
       const role = net.termRole[i];
       const isSel = opts.selectedTerminalId === i;
-      const r = 8.5;
+      const firedNow = role === ROLE_MOTOR_PORT && net.termFiredTick[i] === net.tick && net.tick > 0;
+      const chargeFrac =
+        role === ROLE_MOTOR_PORT ? Math.min(1, net.termFireCharge[i] / MOTOR_FIRE_THRESHOLD) : 0;
+      const r = firedNow ? 10.5 : 8.5;
 
       ctx.save();
+      // Firing shockwave ring when accumulated signal fire triggers a Motor Port!
+      if (firedNow) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r + 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#00B800';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (role === ROLE_MOTOR_PORT && chargeFrac > 0.05) {
+        // Live fire-charge arc around Motor Port showing accumulated firing energy
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r + 3.2, -Math.PI * 0.5, -Math.PI * 0.5 + chargeFrac * Math.PI * 2);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+
       ctx.beginPath();
       ctx.arc(p.x + 1.8, p.y + 1.8, r, 0, Math.PI * 2);
       ctx.fillStyle = '#000000';
@@ -528,14 +728,14 @@ export class WaveHybridRenderer {
 
       ctx.beginPath();
       ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = firedNow ? '#00B800' : '#FFFFFF';
       ctx.fill();
       ctx.lineWidth = isSel ? 3 : 2.2;
       ctx.strokeStyle =
         isSel ? '#0000FF' : role === ROLE_INPUT_PORT ? '#FF0000' : '#00B800';
       ctx.stroke();
 
-      ctx.fillStyle = role === ROLE_INPUT_PORT ? '#FF0000' : '#00B800';
+      ctx.fillStyle = firedNow ? '#FFFFFF' : role === ROLE_INPUT_PORT ? '#FF0000' : '#00B800';
       ctx.font = 'bold 8px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -543,16 +743,15 @@ export class WaveHybridRenderer {
       ctx.restore();
     }
 
-    // 5. Real-Time Circular Layered Base-8 Barcode Callout right next to the selected terminal!
+    // 5. Floating Pure-Black Circular Radial Barcode next to the clicked terminal (no boxy card!)
     if (opts.selectedTerminalId !== null && opts.selectedTerminalId < net.termCount) {
       this.drawTerminalBarcodeCallout(ctx, W, H, net, opts.selectedTerminalId, opts);
     }
   }
 
   /**
-   * Renders a compact Circular Layered Base-8 Barcode callout tethered directly to a terminal on the canvas.
-   * Each concentric ring encodes one positional base-8 digit (0..7) across 8 radial 45° sectors,
-   * updating in real time as signals propagate and mutate the terminal's live prediction!
+   * Renders a floating pure-black Circular Radial Barcode directly on the canvas beside a selected terminal.
+   * No cluttered box or prose — just the fluctuating circular black barcode with angular spaces between words!
    */
   private drawTerminalBarcodeCallout(
     ctx: CanvasRenderingContext2D,
@@ -564,177 +763,190 @@ export class WaveHybridRenderer {
   ): void {
     const p = this.worldToScreen(net.termX[tId], net.termY[tId], W, H, opts);
     const liveWord = unpackWordGroup(net.termArrLo[tId], net.termArrHi[tId], net.termArrLen[tId]);
-    const predWord = unpackWordGroup(net.termPredLo[tId], net.termPredHi[tId], net.termPredLen[tId]);
-    const barcode = wordGroupToOctalBarcode(liveWord);
-    const surp = net.termSurpriseBits[tId];
-    const z = net.termZ[tId];
-    const dirSym = net.termDir[tId] > 0 ? '↑' : net.termDir[tId] < 0 ? '↓' : '●';
+    const outerR = 54;
+    const innerR = 22;
 
-    const cardW = 196;
-    const cardH = 114;
-    // Place callout right beside the terminal, clamped cleanly inside viewport bounds
-    let bx = p.x + 24;
-    if (bx + cardW > W - 12) bx = p.x - cardW - 24;
-    bx = Math.max(10, Math.min(W - cardW - 10, bx));
-    let by = p.y - cardH * 0.5;
-    by = Math.max(44, Math.min(H - cardH - 56, by));
+    // Position the floating circular barcode neatly beside the terminal within viewport bounds
+    let cx = p.x + outerR + 24;
+    if (cx + outerR + 12 > W) cx = p.x - outerR - 24;
+    cx = Math.max(outerR + 14, Math.min(W - outerR - 14, cx));
+    let cy = p.y;
+    cy = Math.max(outerR + 46, Math.min(H - outerR - 58, cy));
 
     ctx.save();
 
-    // Highlight ring around the pinned terminal
+    // Subtle selection ring on the terminal itself
     ctx.beginPath();
-    ctx.arc(p.x, p.y, 13, 0, Math.PI * 2);
-    ctx.strokeStyle = '#0000FF';
-    ctx.lineWidth = 2.2;
+    ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.8;
     ctx.setLineDash([3, 2]);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Crisp leader line connecting terminal -> barcode callout
-    const anchorX = bx > p.x ? bx : bx + cardW;
-    const anchorY = by + cardH * 0.5;
+    // Thin black tether line connecting terminal -> floating circular barcode edge
+    const ang = Math.atan2(cy - p.y, cx - p.x);
     ctx.beginPath();
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(anchorX, anchorY);
+    ctx.moveTo(p.x + Math.cos(ang) * 12, p.y + Math.sin(ang) * 12);
+    ctx.lineTo(cx - Math.cos(ang) * (outerR + 4), cy - Math.sin(ang) * (outerR + 4));
     ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.8;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
-    // Organic rounded retro card + hard 3px black drop shadow
-    const rCard = 16;
-    const drawRoundRect = (x: number, y: number, w: number, h: number, r: number) => {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.lineTo(x + w - r, y);
-      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-      ctx.lineTo(x + w, y + h - r);
-      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-      ctx.lineTo(x + r, y + h);
-      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-      ctx.lineTo(x, y + r);
-      ctx.quadraticCurveTo(x, y, x + r, y);
-      ctx.closePath();
-    };
-
-    drawRoundRect(bx + 3, by + 3, cardW, cardH, rCard);
-    ctx.fillStyle = '#000000';
-    ctx.fill();
-
-    drawRoundRect(bx, by, cardW, cardH, rCard);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#000000';
-    ctx.stroke();
-
-    // --- Draw Circular Layered Base-8 Barcode (left side of callout) ---
-    const bcx = bx + 52;
-    const bcy = by + 57;
-    const digits = barcode.digits;
-    const ringCount = Math.max(2, Math.min(8, digits.length));
-    const innerR = 8;
-    const outerR = 40;
-    const ringStep = (outerR - innerR) / ringCount;
-    const sectorAngle = (Math.PI * 2) / 8; // 45 degrees per Base-8 digit (0..7)
-    const boundarySet = new Set(barcode.wordBoundaries);
-
-    // 8 faint radial sector guide lines
-    ctx.strokeStyle = 'rgba(0,0,0,0.16)';
-    ctx.lineWidth = 0.8;
-    for (let s = 0; s < 8; s++) {
-      const a = -Math.PI / 2 + s * sectorAngle;
-      ctx.beginPath();
-      ctx.moveTo(bcx + Math.cos(a) * innerR, bcy + Math.sin(a) * innerR);
-      ctx.lineTo(bcx + Math.cos(a) * outerR, bcy + Math.sin(a) * outerR);
-      ctx.stroke();
-    }
-
-    // Concentric octal barcode rings (Ring 0 = innermost place -> Ring N-1 = outermost place)
-    for (let ri = 0; ri < ringCount; ri++) {
-      const d = digits[ri] ?? 0; // octal digit 0..7
-      const r0 = innerR + ri * ringStep;
-      const rMid = r0 + ringStep * 0.5;
-      const ringThickness = Math.max(2.2, ringStep - 1.3);
-
-      // Subtle ring divider circle
-      ctx.beginPath();
-      ctx.arc(bcx, bcy, r0, 0, Math.PI * 2);
-      ctx.strokeStyle = boundarySet.has(ri) ? '#FF0000' : 'rgba(0,0,0,0.22)';
-      ctx.lineWidth = boundarySet.has(ri) ? 1.4 : 0.7;
-      ctx.stroke();
-
-      // 3-bit octal binary bars across sectors 0..7 + solid positional wedge for exact digit d!
-      for (let s = 0; s < 8; s++) {
-        const a0 = -Math.PI / 2 + s * sectorAngle + 0.04;
-        const a1 = a0 + sectorAngle - 0.08;
-        const isPosWedge = s === d;
-        const isBitBar =
-          (s === 1 && (d & 1) !== 0) ||
-          (s === 3 && (d & 2) !== 0) ||
-          (s === 5 && (d & 4) !== 0);
-
-        if (isPosWedge) {
-          ctx.beginPath();
-          ctx.arc(bcx, bcy, rMid, a0, a1);
-          ctx.strokeStyle = surp === 0 ? '#00B800' : '#000000';
-          ctx.lineWidth = ringThickness;
-          ctx.stroke();
-        } else if (isBitBar) {
-          ctx.beginPath();
-          ctx.arc(bcx, bcy, rMid, a0, a1);
-          ctx.strokeStyle = '#0000FF';
-          ctx.lineWidth = Math.max(1.4, ringThickness * 0.45);
-          ctx.stroke();
-        }
-      }
-    }
-
-    // Outer boundary & 12-o'clock Red registration pip (origin for sector 0)
-    ctx.beginPath();
-    ctx.arc(bcx, bcy, outerR, 0, Math.PI * 2);
-    ctx.strokeStyle = '#000000';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(bcx, bcy - outerR - 3, 2.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FF0000';
-    ctx.fill();
-
-    // Center core dot
-    ctx.beginPath();
-    ctx.arc(bcx, bcy, 4.5, 0, Math.PI * 2);
-    ctx.fillStyle = surp === 0 ? '#00B800' : '#000000';
-    ctx.fill();
-
-    // --- Crisp Monospace Telemetry (right side of callout) ---
-    const tx = bx + 100;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-
-    ctx.font = 'bold 10px monospace';
-    ctx.fillStyle = '#0000FF';
-    ctx.fillText(`T#${tId} z=${z} ${dirSym}`, tx, by + 12);
-
-    ctx.font = 'bold 12px monospace';
-    ctx.fillStyle = '#000000';
-    ctx.fillText(liveWord.slice(0, 10), tx, by + 28);
-
-    ctx.font = 'bold 10px monospace';
-    ctx.fillStyle = '#00B800';
-    ctx.fillText(barcode.octalString.slice(0, 11), tx, by + 46);
-
-    ctx.fillStyle = '#000000';
-    ctx.fillText(`PRED ${predWord.slice(0, 6)}`, tx, by + 63);
-
-    ctx.fillStyle = surp === 0 ? '#00B800' : '#FF0000';
-    ctx.fillText(`INH ${surp}b · H${net.termLastHopTick[tId]}`, tx, by + 79);
-
-    ctx.fillStyle = '#000000';
-    ctx.font = 'bold 9px monospace';
-    ctx.fillText(`${ringCount} RINGS (${ringCount * 3}b)`, tx, by + 95);
+    // Pure floating black circular barcode (open white interior with compact word glyph)
+    drawRadialBarcode(ctx, cx, cy, innerR, outerR, liveWord, {
+      style: opts.barcodeStyle ?? 'blocks',
+      fillCenter: true,
+      halo: true,
+      centerLabel: liveWord.replace(/\s+/g, ' ').slice(0, 7),
+    });
 
     ctx.restore();
+  }
+
+  /**
+   * Renders the Unified Multi-Layer Internal World Canvas:
+   * Combines the updating 1-bit multi-layer Bit-Board (`board.internalWorld`, z=0..15)
+   * with the fluctuating giant Master Circular Black Barcode (or concentric All-Layer Mandala).
+   */
+  renderInternalWorldCanvas(
+    canvas: HTMLCanvasElement,
+    board: BitBoardEngine,
+    snap: InternalWorldSnapshot,
+    viewMode: InternalViewMode,
+    barcodeStyle: BarcodeStyle,
+    phaseSec: number,
+  ): void {
+    this.resizeBoard(board.width, board.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const S = Math.min(W, H);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. Unified 1-bit Multi-Layer Resonance Bit-Board (all layers z=0..15 fused!)
+    if (viewMode === 'board' || viewMode === 'hybrid') {
+      board.renderRGBA(this.imgData.data, 'internal', false);
+      this.offCtx.putImageData(this.imgData, 0, 0);
+      ctx.save();
+      ctx.globalAlpha = viewMode === 'hybrid' ? 0.36 : 1.0;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(this.offscreen, (W - S) * 0.5, (H - S) * 0.5, S, S);
+      ctx.restore();
+    }
+
+    // 2. Floating Giant Circular Black Barcode or Concentric All-Layer Moiré Mandala
+    if (viewMode === 'hybrid') {
+      drawRadialBarcode(ctx, cx, cy, S * 0.16, S * 0.44, snap.masterWordGroup, {
+        style: barcodeStyle,
+        rotation: -Math.PI * 0.5 + phaseSec * 0.08,
+        fillCenter: true,
+        halo: true,
+        centerLabel: snap.masterWordGroup.split(' ')[0]?.slice(0, 6) ?? 'A',
+      });
+    } else if (viewMode === 'mandala') {
+      // Concentric overlapping rings of ALL active layers (z=0..15) creating deep radial moiré!
+      const activeLayers = snap.layers.filter((L) => L.word && L.word.length > 0);
+      const list = activeLayers.length > 0 ? activeLayers : [{ z: 0, word: snap.masterWordGroup, energy: 1 }];
+      const n = Math.min(list.length, 8);
+      const minR = S * 0.08;
+      const maxR = S * 0.47;
+      const ringSpan = (maxR - minR) / Math.max(1, n);
+      for (let i = 0; i < n; i++) {
+        const L = list[i];
+        // Slight overlap (1.28x ringSpan) + alternating counter-rotation -> lush optical moiré interference!
+        const r0 = minR + i * ringSpan * 0.92;
+        const r1 = Math.min(maxR, r0 + ringSpan * 1.28);
+        const dir = i % 2 === 0 ? 1 : -1;
+        drawRadialBarcode(ctx, cx, cy, r0, r1, L.word, {
+          style: barcodeStyle,
+          rotation: -Math.PI * 0.5 + dir * phaseSec * (0.04 + i * 0.012),
+          fillCenter: i === 0,
+          halo: false,
+          alpha: 0.92,
+        });
+      }
+    }
+  }
+
+  /**
+   * Renders ALL 16 Live Layer Circular Barcodes (z = 0..15) arranged in a tightly packed
+   * interlocking hexagonal lattice so overlapping radial gratings create a living optical moiré sheen!
+   */
+  renderMoireBarcodeGallery(
+    canvas: HTMLCanvasElement,
+    snap: InternalWorldSnapshot,
+    style: BarcodeStyle,
+    phaseSec: number,
+    selectedLayerZ: number | null,
+  ): GalleryCellHit[] {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return [];
+    const W = canvas.width;
+    const H = canvas.height;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, W, H);
+
+    const cols = 4;
+    const rows = 4;
+    // Deep interlocking hex-staggered overlap (outerR ~ 0.96 * cell) so adjacent radial gratings cross & shimmer with moiré sheen!
+    const cellW = W / (cols + 0.65);
+    const cellH = H / (rows + 0.55);
+    const outerR = Math.min(cellW, cellH) * 0.96;
+    const innerR = outerR * 0.28;
+    const offsetX = (W - (cols - 0.5) * cellW) * 0.5;
+    const offsetY = (H - (rows - 1) * cellH) * 0.5;
+
+    const hits: GalleryCellHit[] = [];
+
+    for (let z = 0; z < 16; z++) {
+      const row = Math.floor(z / cols);
+      const col = z % cols;
+      const stagger = row % 2 === 1 ? cellW * 0.5 : 0;
+      const cx = offsetX + col * cellW + stagger;
+      const cy = offsetY + row * cellH;
+      const layer = snap.layers[z];
+      const hasActivity = Boolean(layer && layer.word);
+      const word = hasActivity ? layer.word : snap.masterWordGroup || 'ABC CBA';
+      const dir = (row + col) % 2 === 0 ? 1 : -1;
+
+      hits.push({ z, cx, cy, r: Math.min(cellW, cellH) * 0.48, word });
+
+      // Counter-drifting overlapping radial gratings generate luminous optical moiré beat-fringes!
+      drawRadialBarcode(ctx, cx, cy, innerR, outerR, word, {
+        style,
+        rotation: -Math.PI * 0.5 + dir * (phaseSec * 0.16 + z * 0.23),
+        fillCenter: false,
+        halo: false,
+        alpha: hasActivity ? 0.94 : 0.44,
+      });
+
+      // Tiny crisp center layer pip (z0..z15) & highlight ring if tapped
+      ctx.save();
+      if (selectedLayerZ === z) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, innerR * 0.88, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.strokeStyle = '#0000FF';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.fillStyle = selectedLayerZ === z ? '#0000FF' : hasActivity ? '#000000' : 'rgba(0,0,0,0.45)';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`z${z}`, cx, cy);
+      ctx.restore();
+    }
+
+    return hits;
   }
 
   private drawBranchWithGlyphs(

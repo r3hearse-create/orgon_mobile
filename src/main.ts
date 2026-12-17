@@ -1,5 +1,5 @@
-// WAVE·CPU v2 — 4-Page Organic Minimalist x Old Internet PWA Controller
-// Pages: WORLD (Full-Viewport WebGL2 Canopy), SPEAK (Sound & Rosetta Stone), ERROR (Tri-Board & Depth Gradient), LAB (Microscope & Local PWA)
+// WAVE·CPU v2 — 5-Page Organic Minimalist x Old Internet PWA Controller
+// Pages: WORLD (WebGL2 Canopy), MIND (Unified Internal World Bit-Board & Moiré Barcode Gallery), SPEAK (Sound & Mic), ERROR (Telemetry), LAB (Microscope & PWA)
 
 import { Layer0AudioSynth, type SynthMode } from './audio.ts';
 import {
@@ -8,6 +8,8 @@ import {
   type BoardViewMode,
   type ErrorMetrics,
   type GeomMode,
+  type InternalFusionMode,
+  type InternalWorldMetrics,
 } from './bitboard.ts';
 import {
   DIR_B,
@@ -36,6 +38,7 @@ import {
   WaveSoANetwork,
   maxLenForDepth,
   speedStrideForDepth,
+  type InternalWorldSnapshot,
   type NetworkStats,
   type PortLayout,
 } from './network.ts';
@@ -46,10 +49,16 @@ import {
   type WaveProbeType,
 } from './pipeline.ts';
 import { LocalPWAController } from './pwa.ts';
-import { WaveHybridRenderer, type RenderOptions } from './renderer.ts';
+import {
+  WaveHybridRenderer,
+  type BarcodeStyle,
+  type GalleryCellHit,
+  type InternalViewMode,
+  type RenderOptions,
+} from './renderer.ts';
 import { RosettaStoneDecoder } from './rosetta.ts';
 
-type PageId = 'world' | 'speak' | 'error' | 'lab';
+type PageId = 'world' | 'mind' | 'speak' | 'error' | 'lab';
 
 const AUTO_SONG_CYCLE = [
   'ABC CBA A.3',
@@ -57,6 +66,52 @@ const AUTO_SONG_CYCLE = [
   'ABCD DCBA',
   'CBA ABC A.3',
 ];
+
+// Crisp minimalist inline SVG icons (16x16, stroke=2) to replace verbose text labels
+const svgIco = (body: string) =>
+  `<svg class="ui-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+
+const ICO = {
+  world: svgIco('<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v3.2M8 11.3v3.2M1.5 8h3.2M11.3 8h3.2M3.4 3.4l2.2 2.2M10.4 10.4l2.2 2.2M12.6 3.4l-2.2 2.2M5.6 10.4l-2.2 2.2"/>'),
+  mind: svgIco('<circle cx="8" cy="8" r="2.5"/><path d="M8 1v2.8M8 12.2V15M1 8h2.8M12.2 8H15M3 3l2 2M11 11l2 2M13 3l-2 2M5 11l-2 2M5.3 1.6l1 2.2M10.7 14.4l-1-2.2M14.4 5.3l-2.2 1M1.6 10.7l2.2-1"/>'),
+  speak: svgIco('<path d="M2 8h2l1.8-4.5L8 13l2.2-7.5L12 8h2"/>'),
+  error: svgIco('<circle cx="8" cy="8" r="6"/><path d="M8 3v10M3 8h10"/>'),
+  lab: svgIco('<rect x="3.5" y="7" width="9" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+  play: svgIco('<polygon points="4,2.5 13.5,8 4,13.5" fill="currentColor" stroke="none"/>'),
+  pause: svgIco('<rect x="3.5" y="2.5" width="3" height="11" fill="currentColor" stroke="none"/><rect x="9.5" y="2.5" width="3" height="11" fill="currentColor" stroke="none"/>'),
+  soundOn: svgIco('<polygon points="2,6 5.5,6 9,3 9,13 5.5,10 2,10" fill="currentColor" stroke="none"/><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"/>'),
+  soundOff: svgIco('<polygon points="2,6 5.5,6 9,3 9,13 5.5,10 2,10" fill="currentColor" stroke="none"/><path d="M11 6l4 4M15 6l-4 4"/>'),
+  reset: svgIco('<circle cx="8" cy="8" r="5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2"/>'),
+  expand: svgIco('<path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4"/>'),
+  close: svgIco('<path d="M3 3l10 10M13 3L3 13"/>'),
+  grid: svgIco('<rect x="2" y="2" width="12" height="12" rx="2"/><path d="M2 6h12M2 10h12M6 2v12M10 2v12"/>'),
+  branch: svgIco('<circle cx="4" cy="12" r="1.5"/><circle cx="12" cy="4" r="1.5"/><circle cx="12" cy="12" r="1.5"/><path d="M5.2 10.8L10.8 5.2M5.5 12h5"/>'),
+  bolt: svgIco('<polygon points="9,1.5 3,9 7.5,9 6.5,14.5 13,7 8.5,7" fill="currentColor" stroke="none"/>'),
+  glyph: svgIco('<path d="M8 2v12M8 6h4"/><circle cx="4.5" cy="10" r="1.5" fill="currentColor"/>'),
+  barcode: svgIco('<circle cx="8" cy="8" r="3"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.5 1.5M11.1 11.1l1.5 1.5M12.6 3.4l-1.5 1.5"/>'),
+  keyboard: svgIco('<rect x="1.5" y="4" width="13" height="8" rx="1.5"/><path d="M4 7h1M7 7h2M11 7h1M4.5 9.8h7"/>'),
+  mic: svgIco('<rect x="5.5" y="2" width="5" height="7" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5"/>'),
+  file: svgIco('<path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3M6.5 9.5h3"/>'),
+  swap: svgIco('<path d="M2.5 5.5h11M10.5 3l3 2.5-3 2.5M13.5 10.5h-11M5.5 8l-3 2.5 3 2.5"/>'),
+  flip: svgIco('<path d="M5.5 2.5v11M3 5.5l2.5-3 2.5 3M10.5 13.5v-11M8 10.5l2.5 3 2.5-3"/>'),
+  cycle: svgIco('<path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/>'),
+  circle: svgIco('<circle cx="8" cy="8" r="5.5"/>'),
+  bar: svgIco('<path d="M2 8h12M4 5.5v5M8 5.5v5M12 5.5v5"/>'),
+  step: svgIco('<polygon points="3,3 10,8 3,13" fill="currentColor" stroke="none"/><path d="M12 3v10"/>'),
+  rebirth: svgIco('<path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v3h3"/>'),
+  star: svgIco('<polygon points="8,1.8 9.9,5.8 14.3,6.4 11.1,9.5 11.9,13.9 8,11.8 4.1,13.9 4.9,9.5 1.7,6.4 6.1,5.8"/>'),
+  hub: svgIco('<circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r="6" stroke-dasharray="2.5 2.5"/>'),
+  lock: svgIco('<rect x="3.5" y="7" width="9" height="7" rx="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
+  unlock: svgIco('<rect x="3.5" y="7" width="9" height="7" rx="1.8"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.8-1"/>'),
+  install: svgIco('<path d="M8 2v8M5 7l3 3 3-3M3 13h10"/>'),
+  sun: svgIco('<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"/>'),
+  save: svgIco('<path d="M3 2.5h8l2 2v9H3z"/><rect x="5.5" y="2.5" width="4.5" height="3.5"/><rect x="5" y="9" width="6" height="4.5"/>'),
+  sigma: svgIco('<path d="M12.5 3H4l4.5 5L4 13h8.5"/>'),
+  shells: svgIco('<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3.5"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/>'),
+  blocks: svgIco('<rect x="2.5" y="2.5" width="4.5" height="4.5" fill="currentColor" stroke="none"/><rect x="9" y="2.5" width="4.5" height="4.5" fill="currentColor" stroke="none"/><rect x="2.5" y="9" width="4.5" height="4.5" fill="currentColor" stroke="none"/><rect x="9" y="9" width="4.5" height="4.5" fill="currentColor" stroke="none"/>'),
+  rays: svgIco('<path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/>'),
+  dots: svgIco('<circle cx="4" cy="4" r="1.2" fill="currentColor"/><circle cx="8" cy="4" r="1.2" fill="currentColor"/><circle cx="12" cy="4" r="1.2" fill="currentColor"/><circle cx="4" cy="8" r="1.2" fill="currentColor"/><circle cx="12" cy="8" r="1.2" fill="currentColor"/><circle cx="4" cy="12" r="1.2" fill="currentColor"/><circle cx="8" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/>'),
+};
 
 function fmtNum(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -80,33 +135,34 @@ export function mountWaveCpuV2(root: HTMLElement): void {
             <span class="rgb-dot g"></span>
             <span class="rgb-dot b"></span>
           </span>
-          <h1>WAVE·CPU v2</h1>
+          <h1>ORGON</h1>
           <span id="tickBadge" class="badge-tag">T 0000</span>
         </div>
 
         <nav class="page-nav" aria-label="Primary pages">
-          <button type="button" class="nav-pill active-world" data-page="world">WORLD</button>
-          <button type="button" class="nav-pill" data-page="speak">SPEAK</button>
-          <button type="button" class="nav-pill" data-page="error">ERROR</button>
-          <button type="button" class="nav-pill" data-page="lab">LAB</button>
+          <button type="button" class="nav-pill active-world" data-page="world" title="Living Canopy">${ICO.world}</button>
+          <button type="button" class="nav-pill" data-page="mind" title="Internal World &amp; Moiré Barcodes">${ICO.mind}</button>
+          <button type="button" class="nav-pill" data-page="speak" title="Audio &amp; Mic Filter">${ICO.speak}</button>
+          <button type="button" class="nav-pill" data-page="error" title="Error &amp; Depth Telemetry">${ICO.error}</button>
+          <button type="button" class="nav-pill" data-page="lab" title="Microscope &amp; Phone PWA">${ICO.lab}</button>
         </nav>
 
         <div class="top-quick">
-          <button id="playPauseBtn" type="button" class="retro-btn is-green">&#9646;&#9646; RUN</button>
-          <button id="soundToggleBtn" type="button" class="retro-btn">SOUND: OFF</button>
+          <button id="playPauseBtn" type="button" class="retro-btn icon-only is-green" title="Run / Pause" aria-label="Run or Pause">${ICO.pause}</button>
+          <button id="soundToggleBtn" type="button" class="retro-btn icon-only" title="Motor Audio" aria-label="Toggle Audio">${ICO.soundOff}</button>
         </div>
       </header>
 
       <!-- Default Add-to-Home-Screen Organic Banner (auto-hides when already installed as standalone PWA) -->
       <div id="installBanner" class="install-banner is-hidden" role="region" aria-label="Add to phone home screen">
-        <span id="installBannerText">ADD WAVE·CPU TO YOUR PHONE HOME SCREEN FOR FULL-SCREEN APP MODE</span>
+        <span id="installBannerText">ADD TO PHONE HOME SCREEN</span>
         <div class="btn-row">
-          <button id="bannerInstallBtn" type="button" class="retro-btn is-blue">+ ADD TO HOME</button>
-          <button id="bannerDismissBtn" type="button" class="retro-btn" aria-label="Dismiss">&times;</button>
+          <button id="bannerInstallBtn" type="button" class="retro-btn is-blue" title="Install PWA">${ICO.install}</button>
+          <button id="bannerDismissBtn" type="button" class="retro-btn icon-only" title="Dismiss" aria-label="Dismiss">${ICO.close}</button>
         </div>
       </div>
 
-      <!-- PAGE 1: WORLD (Clean Full-Viewport Living Canopy & Bit-Board) -->
+      <!-- PAGE 1: WORLD (Clean Full-Viewport Living Canopy & Floating Black Circular Barcodes) -->
       <section id="page-world" class="page-view is-active" aria-label="Living World">
         <div class="org-window">
           <div class="org-titlebar">
@@ -115,7 +171,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <span class="rgb-dot g"></span>
               <span class="rgb-dot b"></span>
             </span>
-            <span class="title-pill"><span class="title-code">P-01</span>CIRCLE-RING CANOPY &amp; BIT-BOARD</span>
+            <span class="title-pill"><span class="title-code">01</span>CANOPY</span>
             <span class="title-stripes" aria-hidden="true"></span>
             <span id="glModeBadge" class="badge-tag badge-k">WEBGL2</span>
           </div>
@@ -123,17 +179,18 @@ export function mountWaveCpuV2(root: HTMLElement): void {
           <div class="org-body">
             <div class="world-toolbar">
               <div class="btn-row" role="group" aria-label="Bit-board view mode">
-                <button type="button" class="retro-btn board-mode-btn is-black" data-mode="rgb3">3-BIT RGB</button>
-                <button type="button" class="retro-btn board-mode-btn" data-mode="world">WORLD</button>
-                <button type="button" class="retro-btn board-mode-btn" data-mode="motor">MOTOR</button>
-                <button type="button" class="retro-btn board-mode-btn" data-mode="inhibit">INHIBIT</button>
-                <button type="button" class="retro-btn board-mode-btn" data-mode="error">W &oplus; M</button>
+                <button type="button" class="retro-btn board-mode-btn is-black" data-mode="rgb3" title="3-Bit RGB Bit-Board">RGB</button>
+                <button type="button" class="retro-btn board-mode-btn" data-mode="world" title="World Plane">W</button>
+                <button type="button" class="retro-btn board-mode-btn" data-mode="motor" title="Motor Plane">M</button>
+                <button type="button" class="retro-btn board-mode-btn" data-mode="inhibit" title="INHIBIT (W &amp; ~M)">&oslash;</button>
+                <button type="button" class="retro-btn board-mode-btn" data-mode="error" title="XOR Error (W ^ M)">&oplus;</button>
+                <button type="button" class="retro-btn board-mode-btn icon-only" data-mode="internal" title="Unified Multi-Layer Internal World">${ICO.mind}</button>
               </div>
               <div class="btn-row">
-                <button id="grow10kBtn" type="button" class="retro-btn is-blue">+GROW 10K</button>
-                <button id="grow50kBtn" type="button" class="retro-btn">+GROW 50K</button>
-                <button id="resetZoomBtn" type="button" class="retro-btn">1:1</button>
-                <button id="fullscreenBtn" type="button" class="retro-btn is-black">&#9974; FULLSCREEN PAN</button>
+                <button id="grow10kBtn" type="button" class="retro-btn is-blue" title="Grow +10,000 branches">+10K</button>
+                <button id="grow50kBtn" type="button" class="retro-btn" title="Grow +50,000 branches">+50K</button>
+                <button id="resetZoomBtn" type="button" class="retro-btn icon-only" title="Reset Zoom 1:1" aria-label="Reset Zoom">${ICO.reset}</button>
+                <button id="fullscreenBtn" type="button" class="retro-btn icon-only is-black" title="Fullscreen Pan Mode" aria-label="Fullscreen Pan">${ICO.expand}</button>
               </div>
             </div>
 
@@ -141,37 +198,38 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <canvas id="baseCanvas" width="640" height="640"></canvas>
               <canvas id="glCanvas" width="640" height="640"></canvas>
               <canvas id="overlayCanvas" width="640" height="640"></canvas>
-              <div id="hudTopLeft" class="hud-pill-tl">NODES 0 / 524.3K</div>
-              <div id="hudBottomRight" class="hud-pill-br">ZOOM 1.0x · INHIBIT PURE</div>
+              <div id="hudTopLeft" class="hud-pill-tl">0 / 524.3K</div>
+              <div id="hudBottomRight" class="hud-pill-br">1.0x</div>
               <div class="fs-controls" id="fsControls">
-                <button id="fsExitBtn" type="button" class="retro-btn is-red">&times; EXIT</button>
-                <button id="fsBgBtn" type="button" class="retro-btn is-black">BG: ON</button>
-                <button id="fsGrowBtn" type="button" class="retro-btn is-blue">+10K</button>
-                <button id="fsResetBtn" type="button" class="retro-btn">1:1</button>
-                <button id="fsRunBtn" type="button" class="retro-btn is-green">RUN</button>
+                <button id="fsExitBtn" type="button" class="retro-btn icon-only is-red" title="Exit Fullscreen">${ICO.close}</button>
+                <button id="fsBgBtn" type="button" class="retro-btn icon-only is-black" title="Toggle Background">${ICO.grid}</button>
+                <button id="fsGrowBtn" type="button" class="retro-btn is-blue" title="Grow +10K">+10K</button>
+                <button id="fsResetBtn" type="button" class="retro-btn icon-only" title="Reset View">${ICO.reset}</button>
+                <button id="fsRunBtn" type="button" class="retro-btn icon-only is-green" title="Run / Pause">${ICO.pause}</button>
               </div>
             </div>
 
             <div class="world-footer">
               <div class="legend-strip">
-                <span class="legend-item"><span class="swatch" style="background:#FF0000"></span>IN / SURPRISE</span>
-                <span class="legend-item"><span class="swatch" style="background:#00B800"></span>M0 / LOCKED</span>
-                <span class="legend-item"><span class="swatch" style="background:#0000FF"></span>ACTIVE / UP</span>
-                <span class="legend-item"><b>&#9679;</b>APP <b>&#9508;</b>DUP <b>&#9472;</b>NEW <b>&#9675;</b>ROT</span>
+                <span class="legend-item" title="Input / High INHIBIT Surprise"><span class="swatch" style="background:#FF0000"></span>IN</span>
+                <span class="legend-item" title="Motor Port / Permanent Lock"><span class="swatch" style="background:#00B800"></span>M0</span>
+                <span class="legend-item" title="Active Wavefront"><span class="swatch" style="background:#0000FF"></span>&rarr;</span>
+                <span class="legend-item" title="Chiral Operators: APP, DUP, NEW, ROT"><b>&#9679;</b> <b>&#9508;</b> <b>&#9472;</b> <b>&#9675;</b></span>
               </div>
 
               <div class="btn-row">
-                <button id="toggleBgBtn" type="button" class="retro-btn is-black">BG: ON</button>
-                <button id="toggleGraphBtn" type="button" class="retro-btn is-black">CANOPY</button>
-                <button id="toggleActiveOnlyBtn" type="button" class="retro-btn">ALL LINES</button>
-                <button id="toggleGlyphsBtn" type="button" class="retro-btn is-black">GLYPHS</button>
+                <button id="toggleBgBtn" type="button" class="retro-btn icon-only is-black" title="Bit-Board Background ON/OFF">${ICO.grid}</button>
+                <button id="toggleGraphBtn" type="button" class="retro-btn icon-only is-black" title="Vector Canopy ON/OFF">${ICO.branch}</button>
+                <button id="toggleActiveOnlyBtn" type="button" class="retro-btn icon-only" title="Active Wavefront Only">${ICO.bolt}</button>
+                <button id="toggleGlyphsBtn" type="button" class="retro-btn icon-only is-black" title="Chiral Glyphs ON/OFF">${ICO.glyph}</button>
+                <button id="cycleBarcodeStyleBtn" type="button" class="retro-btn icon-only" title="Barcode Style (Blocks / Rays / Dots)">${ICO.barcode}</button>
               </div>
             </div>
 
             <div class="slider-row" style="margin-top:8px;">
-              <span>GRADIENT DEPTH CUTOFF (z &le; <b id="depthCutoffVal">15</b>)</span>
+              <span title="Depth Cutoff">z&le;<b id="depthCutoffVal">15</b></span>
               <input id="depthCutoffSlider" type="range" min="0" max="15" value="15" />
-              <span>BIT-BOARD INK</span>
+              <span title="Bit-Board Opacity">${ICO.grid}</span>
               <input id="opacitySlider" type="range" min="0" max="100" value="48" style="max-width:120px;" />
               <span id="opacityVal" class="badge-tag">48%</span>
             </div>
@@ -179,41 +237,101 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         </div>
       </section>
 
-      <!-- PAGE 2: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
+      <!-- PAGE 2: MIND (Single Internal World Viewer: Unified Multi-Layer Bit-Board + Moiré Circular Barcode Gallery) -->
+      <section id="page-mind" class="page-view" aria-label="Internal World Viewer">
+        <div class="two-col-page">
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true">
+                <span class="rgb-dot r"></span>
+                <span class="rgb-dot g"></span>
+                <span class="rgb-dot b"></span>
+              </span>
+              <span class="title-pill"><span class="title-code">02A</span>INTERNAL WORLD</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <span id="internalCohBadge" class="badge-tag badge-k">0L</span>
+            </div>
+            <div class="org-body">
+              <div class="world-toolbar">
+                <div class="btn-row" role="group" aria-label="Multi-layer bit-board fusion mode">
+                  <button type="button" class="retro-btn icon-only fusion-mode-btn is-black" data-fusion="weighted_maj" title="Confidence-Weighted Multi-Layer Majority Resonance">${ICO.sigma}</button>
+                  <button type="button" class="retro-btn icon-only fusion-mode-btn" data-fusion="shells" title="Concentric Depth Shells (z=0..15)">${ICO.shells}</button>
+                  <button type="button" class="retro-btn icon-only fusion-mode-btn" data-fusion="xor" title="Pure Multi-Layer XOR Moiré">&oplus;</button>
+                </div>
+                <div class="btn-row" role="group" aria-label="Internal world overlay mode">
+                  <button type="button" class="retro-btn icon-only mind-view-btn is-blue" data-view="hybrid" title="Unified Bit-Board + Floating Master Barcode">${ICO.mind}</button>
+                  <button type="button" class="retro-btn icon-only mind-view-btn" data-view="board" title="1-Bit Multi-Layer Bit-Board Only">${ICO.grid}</button>
+                  <button type="button" class="retro-btn icon-only mind-view-btn" data-view="mandala" title="Concentric All-Layer Barcode Mandala">${ICO.shells}</button>
+                </div>
+              </div>
+
+              <div class="internal-canvas-wrap">
+                <canvas id="internalWorldCanvas" width="512" height="512" aria-label="Unified multi-layer internal world bit-board"></canvas>
+              </div>
+
+              <!-- Separated Motor Signal FIRE (charge meters) vs Signal CONTENT (word per port) -->
+              <div id="motorFireStrip" class="motor-fire-grid" aria-label="Motor port signal fire accumulators"></div>
+            </div>
+          </div>
+
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot k" style="background:#000"></span></span>
+              <span class="title-pill"><span class="title-code">02B</span>MOIR&Eacute; BARCODE FIELD (z0&ndash;15)</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <div class="btn-row">
+                <button type="button" class="retro-btn icon-only gal-style-btn is-black" data-style="lines" title="Radial Barcode Rays (Strongest Moiré)">${ICO.rays}</button>
+                <button type="button" class="retro-btn icon-only gal-style-btn" data-style="blocks" title="Stacked Radial Blocks">${ICO.blocks}</button>
+                <button type="button" class="retro-btn icon-only gal-style-btn" data-style="dots" title="Dotted Radial Rays">${ICO.dots}</button>
+              </div>
+            </div>
+            <div class="org-body">
+              <div class="internal-canvas-wrap">
+                <canvas id="moireGalleryCanvas" width="512" height="512" aria-label="16-layer interlocking moiré circular barcode gallery"></canvas>
+              </div>
+              <div id="galleryReadout" class="mono-box" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <span id="galleryLayerTag" class="badge-tag badge-k">ALL z0–15</span>
+                <strong id="galleryWordVal">A</strong>
+                <span id="motorFireBadge" class="badge-tag badge-g">FIRE 0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 3: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
       <section id="page-speak" class="page-view" aria-label="Speak and Sound">
         <div class="two-col-page">
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot g"></span></span>
-              <span class="title-pill"><span class="title-code">P-02A</span>WAVE CONTAINER FILTER &amp; SYNTH</span>
+              <span class="title-pill"><span class="title-code">03A</span>WAVE FILTER</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body control-group">
               <div class="btn-row" role="group" aria-label="Input waveform source">
-                <span class="field-label">INPUT</span>
-                <button type="button" class="retro-btn pipe-src-btn is-black" data-src="manual">MANUAL</button>
-                <button type="button" class="retro-btn pipe-src-btn" data-src="probe">WAVE PROBE</button>
-                <button type="button" class="retro-btn pipe-src-btn" data-src="mic">LIVE MIC</button>
-                <button type="button" class="retro-btn pipe-src-btn" data-src="file">AUDIO FILE</button>
+                <button type="button" class="retro-btn pipe-src-btn is-black" data-src="manual" title="Manual Word Input">${ICO.keyboard}</button>
+                <button type="button" class="retro-btn pipe-src-btn" data-src="probe" title="Synthetic Wave Probe">${ICO.speak}</button>
+                <button type="button" class="retro-btn pipe-src-btn" data-src="mic" title="Live Microphone">${ICO.mic}</button>
+                <button type="button" class="retro-btn pipe-src-btn" data-src="file" title="Upload Audio File">${ICO.file}</button>
                 <input id="audioFileInput" type="file" accept="audio/*" style="display:none;" />
               </div>
 
               <div id="probeRow" class="btn-row" style="display:none;">
-                <label class="field-label" for="probeSelect">WAVE</label>
-                <select id="probeSelect" class="retro-select">
-                  <option value="bird_chirp" selected>RISING BIRD CHIRP (&uarr;)</option>
-                  <option value="whale_sigh">FALLING WHALE SIGH (&darr;)</option>
-                  <option value="vowel_ah">VOWEL FORMANT "AH"</option>
-                  <option value="pulse_square">1-BIT SQUARE PULSE</option>
-                  <option value="bio_ecg">BIO ECG HEARTBEAT</option>
+                <select id="probeSelect" class="retro-select" aria-label="Waveform Probe">
+                  <option value="bird_chirp" selected>CHIRP (&uarr;)</option>
+                  <option value="whale_sigh">SIGH (&darr;)</option>
+                  <option value="vowel_ah">VOWEL "AH"</option>
+                  <option value="pulse_square">1-BIT PULSE</option>
+                  <option value="bio_ecg">BIO ECG</option>
                 </select>
-                <span id="pipeStatusBadge" class="badge-tag badge-b">SELF-FRAMED RATIOS</span>
+                <span id="pipeStatusBadge" class="badge-tag badge-b">RATIOS</span>
               </div>
 
               <div id="liveAudioStrip" class="live-audio-strip" style="display:none;">
                 <div class="live-audio-head">
-                  <span id="micStatusBadge" class="badge-tag badge-b">&#9679; WAITING FOR AUDIO</span>
-                  <span id="micLevelText" class="badge-tag">LEVEL 0%</span>
+                  <span id="micStatusBadge" class="badge-tag badge-b">&#9679; WAITING</span>
+                  <span id="micLevelText" class="badge-tag">0%</span>
                 </div>
                 <canvas id="micScopeCanvas" width="320" height="44" aria-label="Live input waveform oscilloscope"></canvas>
                 <div class="mic-level-track">
@@ -225,24 +343,25 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <div id="spectrumChart" class="spectrum-chart" aria-label="8-band relative ratio container A to H"></div>
 
               <div class="slider-row">
-                <span>FILTER BUDGET</span>
+                <span title="Symbol Budget">SYM</span>
                 <input id="filterBudgetSlider" type="range" min="3" max="10" value="7" />
-                <span id="filterBudgetVal" class="badge-tag">7 SYM</span>
-                <span>CARRIER LENS</span>
+                <span id="filterBudgetVal" class="badge-tag">7</span>
+                <span title="Carrier Frequency Lens">Hz</span>
                 <input id="carrierSlider" type="range" min="110" max="440" step="10" value="220" style="max-width:110px;" />
-                <span id="carrierVal" class="badge-tag">220 Hz</span>
+                <span id="carrierVal" class="badge-tag">220</span>
               </div>
 
               <div class="field-row">
-                <label class="field-label" for="worldStringInput">SIGNAL</label>
-                <input id="worldStringInput" class="retro-input" type="text" value="ABC CBA A.3" spellcheck="false" autocomplete="off" />
+                <input id="worldStringInput" class="retro-input" type="text" value="ABC CBA A.3" spellcheck="false" autocomplete="off" aria-label="World wave string" />
               </div>
 
               <div class="btn-row">
-                <button id="swapPhaseBtn" type="button" class="retro-btn is-blue">SWAP PHASE</button>
-                <button id="flipPolarityBtn" type="button" class="retro-btn is-red">FLIP POLARITY</button>
-                <button id="autoSongBtn" type="button" class="retro-btn">AUTO-CYCLE: OFF</button>
-                <button id="hearMotorBtn" type="button" class="retro-btn is-green">&#9654; HEAR L0</button>
+                <button id="swapPhaseBtn" type="button" class="retro-btn icon-only is-blue" title="Swap Word Phase">${ICO.swap}</button>
+                <button id="flipPolarityBtn" type="button" class="retro-btn icon-only is-red" title="Flip Polarity">${ICO.flip}</button>
+                <button id="autoSongBtn" type="button" class="retro-btn icon-only" title="Auto-Cycle Waveforms">${ICO.cycle}</button>
+                <button id="hearMotorBtn" type="button" class="retro-btn icon-only is-green" title="Play Motor Chirp">${ICO.soundOn}</button>
+                <button id="layoutCircleBtn" type="button" class="retro-btn icon-only is-black" title="Circle Ring Ports">${ICO.circle}</button>
+                <button id="layoutStraightBtn" type="button" class="retro-btn icon-only" title="Straight Bar Ports">${ICO.bar}</button>
               </div>
 
               <div class="btn-row">
@@ -255,48 +374,39 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <hr class="divider" />
 
               <div class="btn-row">
-                <span class="field-label">PORT ALIGNMENT</span>
-                <button id="layoutCircleBtn" type="button" class="retro-btn is-black">CIRCLE RING</button>
-                <button id="layoutStraightBtn" type="button" class="retro-btn">STRAIGHT BAR</button>
-              </div>
-
-              <div class="btn-row">
-                <label class="field-label" for="synthModeSelect">SYNTH</label>
-                <select id="synthModeSelect" class="retro-select">
-                  <option value="harmonic" selected>FLUID CHIRP (RATIOS)</option>
-                  <option value="pdm">RAW 1-BIT PDM</option>
+                <select id="synthModeSelect" class="retro-select" aria-label="Synth mode">
+                  <option value="harmonic" selected>CHIRP</option>
+                  <option value="pdm">1-BIT PDM</option>
                 </select>
-                <label class="field-label" for="geomSelect">GEOM</label>
-                <select id="geomSelect" class="retro-select">
+                <select id="geomSelect" class="retro-select" aria-label="Board geometry">
                   <option value="radial" selected>RADIAL</option>
                   <option value="grating">GRATING</option>
                   <option value="hybrid">HYBRID</option>
                 </select>
-                <label class="field-label" for="aluSelect">ALU</label>
-                <select id="aluSelect" class="retro-select">
-                  <option value="XOR" selected>XOR (^)</option>
-                  <option value="AND">AND (&amp;)</option>
+                <select id="aluSelect" class="retro-select" aria-label="ALU Op">
+                  <option value="XOR" selected>XOR</option>
+                  <option value="AND">AND</option>
                   <option value="MAJ">MAJ</option>
                 </select>
               </div>
 
               <div class="slider-row">
-                <span>TICK RATE</span>
+                <span title="Tick Rate">Hz</span>
                 <input id="speedSlider" type="range" min="1" max="30" value="10" />
                 <span id="speedVal" class="badge-tag">10 Hz</span>
               </div>
 
               <div class="mono-box">
                 <div class="trace-row">
-                  <span class="badge-tag badge-r">WORLD IN</span>
+                  <span class="badge-tag badge-r">IN</span>
                   <strong id="speakWorldWord">ABC CBA A.3</strong>
                 </div>
                 <div class="trace-row">
-                  <span class="badge-tag badge-g">L0 MOTOR</span>
+                  <span class="badge-tag badge-g">M0</span>
                   <strong id="speakMotorWord">A</strong>
                 </div>
                 <div class="trace-row">
-                  <span class="badge-tag badge-b">DEEPEST CRYSTAL</span>
+                  <span class="badge-tag badge-b">z15</span>
                   <strong id="speakDeepWord">A</strong>
                 </div>
               </div>
@@ -306,7 +416,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot b"></span></span>
-              <span class="title-pill"><span class="title-code">P-02B</span>ROSETTA STONE LEXICON</span>
+              <span class="title-pill"><span class="title-code">03B</span>ROSETTA</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body">
@@ -314,27 +424,24 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <table class="rosetta-table">
                   <thead>
                     <tr>
-                      <th>World Word</th>
-                      <th>L0 Motor Reply</th>
+                      <th>IN</th>
+                      <th>M0</th>
                       <th>MI</th>
-                      <th>Hits</th>
-                      <th>Chiral Recipe</th>
+                      <th>#</th>
+                      <th>OPS</th>
                     </tr>
                   </thead>
                   <tbody id="rosettaBody">
-                    <tr><td colspan="5">Listening for emergent Layer-0 resonance...</td></tr>
+                    <tr><td colspan="5">...</td></tr>
                   </tbody>
                 </table>
               </div>
-              <p style="margin:10px 2px 0;font-size:11px;font-family:var(--font-mono);">
-                Tip: Toggle <b>AUTO-CYCLE</b> or click <b>SWAP PHASE</b> and watch which Layer-0 word-groups recur for each stimulus.
-              </p>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- PAGE 3: ERROR (Tri-Board Telemetry, Continuous Depth Gradient & Scale Tuning) -->
+      <!-- PAGE 4: ERROR (Tri-Board Telemetry, Continuous Depth Gradient & Scale Tuning) -->
       <section id="page-error" class="page-view" aria-label="Error and Depth Gradient">
         <div class="two-col-page">
           <div class="org-window">
@@ -344,28 +451,28 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <span class="rgb-dot g"></span>
                 <span class="rgb-dot b"></span>
               </span>
-              <span class="title-pill"><span class="title-code">P-03A</span>TRI-BOARD &amp; INHIBIT TELEMETRY</span>
+              <span class="title-pill"><span class="title-code">04A</span>TRI-BOARD</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body">
               <div class="tri-board-grid">
                 <div class="mini-monitor">
                   <canvas id="miniWorld" width="96" height="96"></canvas>
-                  <div class="mini-label"><span class="swatch" style="background:#FF0000"></span>WORLD</div>
+                  <div class="mini-label"><span class="swatch" style="background:#FF0000"></span>W</div>
                 </div>
                 <div class="mini-monitor">
                   <canvas id="miniMotor" width="96" height="96"></canvas>
-                  <div class="mini-label"><span class="swatch" style="background:#00B800"></span>MOTOR</div>
+                  <div class="mini-label"><span class="swatch" style="background:#00B800"></span>M</div>
                 </div>
                 <div class="mini-monitor">
                   <canvas id="miniInhibit" width="96" height="96"></canvas>
-                  <div class="mini-label"><span class="swatch" style="background:#0000FF"></span>W &amp; ~M</div>
+                  <div class="mini-label"><span class="swatch" style="background:#0000FF"></span>W&amp;~M</div>
                 </div>
               </div>
 
               <div class="meter-block">
                 <div class="meter-head">
-                  <span>XOR POPCOUNT: <b id="errPctText">--</b></span>
+                  <span>W&oplus;M: <b id="errPctText">--</b></span>
                   <span id="phaseStatusBadge" class="badge-tag badge-b">SEARCH</span>
                 </div>
                 <div class="meter-track">
@@ -373,27 +480,27 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                   <div id="errMeterFill" class="meter-fill"></div>
                 </div>
                 <div class="meter-ticks">
-                  <span>0% LOCK</span>
-                  <span>50% STATIC</span>
-                  <span>100% ANTI-PHASE</span>
+                  <span>0%</span>
+                  <span>50%</span>
+                  <span>100%</span>
                 </div>
               </div>
 
               <div class="stat-grid">
                 <div class="stat-box">
-                  <div class="stat-label">SoA Used / Allocated RAM</div>
+                  <div class="stat-label">RAM</div>
                   <div id="statRam" class="stat-val">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">Terminals / Branches</div>
+                  <div class="stat-label">T / BR</div>
                   <div id="statCounts" class="stat-val">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">Convergent Fan-In Hubs</div>
+                  <div class="stat-label">HUBS</div>
                   <div id="statHubs" class="stat-val">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">Permanent / Frozen Memory</div>
+                  <div class="stat-label">PERM / FRZ</div>
                   <div id="statFrozen" class="stat-val">--</div>
                 </div>
               </div>
@@ -403,17 +510,13 @@ export function mountWaveCpuV2(root: HTMLElement): void {
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot r"></span></span>
-              <span class="title-pill"><span class="title-code">P-03B</span>GRADIENT LAYERS (z = 0..15) &amp; SCALE</span>
+              <span class="title-pill"><span class="title-code">04B</span>DEPTH &amp; TUNING</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body control-group">
-              <div style="font-family:var(--font-mono);font-size:11px;font-weight:700;">
-                SURFACE z=0 (1x speed, maxLen 4) &rarr; DEEP z=15 (8x slower, maxLen 16)
-              </div>
               <div id="depthChart" class="depth-chart" aria-label="Depth gradient terminal distribution"></div>
 
               <div class="btn-row">
-                <span class="field-label">CAPACITY</span>
                 <button type="button" class="retro-btn cap-btn" data-cap="65536">64K</button>
                 <button type="button" class="retro-btn cap-btn" data-cap="262144">256K</button>
                 <button type="button" class="retro-btn cap-btn is-black" data-cap="524288">512K</button>
@@ -421,59 +524,55 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               </div>
 
               <div class="slider-row">
-                <span>SNAP RADIUS (FAN-IN)</span>
-                <input id="snapSlider" type="range" min="10" max="60" value="24" />
-                <span id="snapVal" class="badge-tag">0.024</span>
+                <span title="Fan-in Snap Radius">SNAP R</span>
+                <input id="snapSlider" type="range" min="15" max="95" value="48" />
+                <span id="snapVal" class="badge-tag">0.048</span>
               </div>
               <div class="slider-row">
-                <span>GROWTH / TICK</span>
-                <input id="growthSlider" type="range" min="0" max="200" value="18" />
-                <span id="growthVal" class="badge-tag">+18</span>
+                <span title="Growth per Tick">GROW/T</span>
+                <input id="growthSlider" type="range" min="0" max="60" value="7" />
+                <span id="growthVal" class="badge-tag">+7</span>
               </div>
               <div class="slider-row">
-                <span>ACTIVE FRONTIER BUDGET</span>
+                <span title="Active Wavefront Budget">ACTIVE</span>
                 <input id="budgetSlider" type="range" min="500" max="24000" step="500" value="6000" />
                 <span id="budgetVal" class="badge-tag">6,000</span>
               </div>
               <div class="btn-row">
-                <label class="field-label" for="resSelect">BIT-BOARD RES</label>
-                <select id="resSelect" class="retro-select">
-                  <option value="256" selected>256&sup2; (8 KB/plane)</option>
-                  <option value="512">512&sup2; (32 KB/plane)</option>
+                <select id="resSelect" class="retro-select" aria-label="Bit-board resolution">
+                  <option value="256" selected>256&sup2;</option>
+                  <option value="512">512&sup2;</option>
                 </select>
-                <button id="stepBtn" type="button" class="retro-btn">STEP +1</button>
-                <button id="rebirthBtn" type="button" class="retro-btn is-red">REBIRTH</button>
+                <button id="stepBtn" type="button" class="retro-btn icon-only" title="Step +1 Tick">${ICO.step}</button>
+                <button id="rebirthBtn" type="button" class="retro-btn icon-only is-red" title="Rebirth Network">${ICO.rebirth}</button>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- PAGE 4: LAB (Chiral Microscope & Local Phone PWA Engine) -->
+      <!-- PAGE 5: LAB (Chiral Microscope & Local Phone PWA Engine) -->
       <section id="page-lab" class="page-view" aria-label="Microscope and Local PWA">
         <div class="two-col-page">
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot b"></span></span>
-              <span class="title-pill"><span class="title-code">P-04A</span>CHIRAL GENOME MICROSCOPE</span>
+              <span class="title-pill"><span class="title-code">05A</span>MICROSCOPE</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body">
               <div class="microscope-wrap">
                 <div class="svg-stage">
                   <svg id="microSvg" viewBox="0 0 150 220" width="150" height="220"></svg>
-                  <div style="font-family:var(--font-mono);font-size:10px;text-align:center;margin-top:4px;">
-                    Click glyph to flip L/R/B
-                  </div>
                 </div>
                 <div id="inspectorReadout" class="mono-box">
-                  Click any node or vector line on <b>WORLD</b> (or click <b>INSPECT WINNER</b> below) to inspect its 4-bit chiral genome and Pure INHIBIT gate state.
+                  Tap any node or branch.
                 </div>
               </div>
               <div class="btn-row" style="margin-top:10px;">
-                <button id="inspectWinnerBtn" type="button" class="retro-btn is-green">INSPECT WINNING MOTOR LINE</button>
-                <button id="inspectHubBtn" type="button" class="retro-btn is-blue">INSPECT DEEPEST HUB</button>
-                <button id="togglePermBtn" type="button" class="retro-btn">LOCK PERMANENT</button>
+                <button id="inspectWinnerBtn" type="button" class="retro-btn is-green" title="Inspect Winning Motor Line">${ICO.star} WIN</button>
+                <button id="inspectHubBtn" type="button" class="retro-btn is-blue" title="Inspect Deepest Hub">${ICO.hub} HUB</button>
+                <button id="togglePermBtn" type="button" class="retro-btn" title="Lock / Unlock Permanent Memory">${ICO.lock} LOCK</button>
               </div>
             </div>
           </div>
@@ -485,50 +584,44 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <span class="rgb-dot g"></span>
                 <span class="rgb-dot b"></span>
               </span>
-              <span class="title-pill"><span class="title-code">P-04B</span>PHONE PWA &amp; CATCH-UP ENGINE</span>
+              <span class="title-pill"><span class="title-code">05B</span>PWA</span>
               <span class="title-stripes" aria-hidden="true"></span>
             </div>
             <div class="org-body control-group">
               <div class="btn-row">
-                <button id="installPwaBtn" type="button" class="retro-btn is-black">INSTALL TO PHONE</button>
-                <button id="wakeLockBtn" type="button" class="retro-btn">WAKE LOCK: OFF</button>
+                <button id="installPwaBtn" type="button" class="retro-btn is-black" title="Install to Phone">${ICO.install} PWA</button>
+                <button id="wakeLockBtn" type="button" class="retro-btn" title="Screen Wake Lock">${ICO.sun} WAKE</button>
+                <button id="saveSnapBtn" type="button" class="retro-btn is-green" title="Save IndexedDB Snapshot">${ICO.save} SNAP</button>
+                <button id="catchUpBtn" type="button" class="retro-btn is-blue" title="Fast-Forward +500 Ticks">${ICO.bolt} +500</button>
               </div>
 
               <div class="btn-row">
-                <button id="saveSnapBtn" type="button" class="retro-btn is-green">SAVE SNAPSHOT (IDB)</button>
-                <button id="catchUpBtn" type="button" class="retro-btn is-blue">&#9889; FAST-FORWARD +500 TICKS</button>
-              </div>
-
-              <div class="btn-row">
-                <button id="autoCatchBtn" type="button" class="retro-btn is-black">AUTO CATCH-UP ON RESUME: ON</button>
+                <button id="autoCatchBtn" type="button" class="retro-btn is-black" title="Auto Catch-Up on Resume">${ICO.cycle} RESUME: ON</button>
               </div>
 
               <div id="pwaStatusBox" class="mono-box">
-                <div class="trace-row"><span>GATE PHYSICS</span><strong>OPTION B · PURE INHIBIT (A &amp; ~P)</strong></div>
-                <div class="trace-row"><span>RESUME MODE</span><span id="pwaResumeNote">Ready (auto fast-forward on phone reopen)</span></div>
-                <div class="trace-row"><span>LAST SNAPSHOT</span><span id="pwaSnapNote">Not saved yet</span></div>
-                <div class="trace-row"><span>CATCH-UP SPEED</span><span id="pwaSpeedNote">--</span></div>
+                <div class="trace-row"><span>GATE</span><strong>INHIBIT (A &amp; ~P)</strong></div>
+                <div class="trace-row"><span>RESUME</span><span id="pwaResumeNote">Ready</span></div>
+                <div class="trace-row"><span>SNAP</span><span id="pwaSnapNote">--</span></div>
+                <div class="trace-row"><span>BURST</span><span id="pwaSpeedNote">--</span></div>
               </div>
-
-              <p style="margin:2px 2px 0;font-size:11px;font-family:var(--font-mono);">
-                On iOS Safari: tap <b>Share &rarr; Add to Home Screen</b>. On Android Chrome: tap <b>Install to Phone</b>. When your phone locks, reopening automatically runs a fast-forward evolution burst.
-              </p>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Mobile-First Thumb Bottom Navigation Dock -->
+      <!-- Mobile-First 5-Tab Icon Bottom Dock -->
       <nav class="mobile-dock" aria-label="Mobile page navigation">
-        <button type="button" class="nav-pill active-world" data-page="world">WORLD</button>
-        <button type="button" class="nav-pill" data-page="speak">SPEAK</button>
-        <button type="button" class="nav-pill" data-page="error">ERROR</button>
-        <button type="button" class="nav-pill" data-page="lab">LAB</button>
+        <button type="button" class="nav-pill active-world" data-page="world" title="Canopy" aria-label="Canopy">${ICO.world}</button>
+        <button type="button" class="nav-pill" data-page="mind" title="Internal World" aria-label="Internal World">${ICO.mind}</button>
+        <button type="button" class="nav-pill" data-page="speak" title="Audio" aria-label="Audio">${ICO.speak}</button>
+        <button type="button" class="nav-pill" data-page="error" title="Telemetry" aria-label="Telemetry">${ICO.error}</button>
+        <button type="button" class="nav-pill" data-page="lab" title="Lab" aria-label="Lab">${ICO.lab}</button>
       </nav>
     </div>
   `;
 
-  // Core instances
+  // Core instances (tuned defaults: snapRadius=0.048 for lifelike webs, growthPerTick=7)
   let maxCapacity = 524_288;
   let portLayout: PortLayout = 'circle';
   let board = new BitBoardEngine(256, 256, 8, 8);
@@ -536,9 +629,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     maxNodes: maxCapacity,
     portLayout,
     portCount: 16,
-    snapRadius: 0.024,
+    snapRadius: 0.048,
     activeBudget: 6000,
-    growthPerTick: 18,
+    growthPerTick: 7,
     seed: 2026,
   });
   const renderer = new WaveHybridRenderer(256, 256);
@@ -557,6 +650,13 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   let aluOp: AluOp = 'XOR';
   let phaseDrift = 0;
 
+  // Internal World Viewer State
+  let internalFusionMode: InternalFusionMode = 'weighted_maj';
+  let internalViewMode: InternalViewMode = 'hybrid';
+  let galleryBarcodeStyle: BarcodeStyle = 'lines';
+  let selectedGalleryZ: number | null = null;
+  let galleryHits: GalleryCellHit[] = [];
+
   const renderOpts: RenderOptions = {
     boardMode: 'rgb3',
     boardOpacity: 0.48,
@@ -567,6 +667,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     activeOnly: false,
     selectedTerminalId: null,
     selectedBranchId: null,
+    barcodeStyle: 'blocks',
     zoom: 1.0,
     panX: 0,
     panY: 0,
@@ -574,12 +675,16 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
   let lastStats: NetworkStats = net.getStats();
   let lastMetrics: ErrorMetrics = board.computeError();
+  let internalSnap: InternalWorldSnapshot = net.getInternalWorldSnapshot();
+  let internalMetrics: InternalWorldMetrics = { activeLayers: 0, density: 0, coherence: 0 };
 
   // DOM refs
   const baseCanvas = root.querySelector('#baseCanvas') as HTMLCanvasElement;
   const glCanvas = root.querySelector('#glCanvas') as HTMLCanvasElement;
   const overlayCanvas = root.querySelector('#overlayCanvas') as HTMLCanvasElement;
   const canvasStage = root.querySelector('#canvasStage') as HTMLElement;
+  const internalWorldCanvas = root.querySelector('#internalWorldCanvas') as HTMLCanvasElement;
+  const moireGalleryCanvas = root.querySelector('#moireGalleryCanvas') as HTMLCanvasElement;
   const miniWorld = root.querySelector('#miniWorld') as HTMLCanvasElement;
   const miniMotor = root.querySelector('#miniMotor') as HTMLCanvasElement;
   const miniInhibit = root.querySelector('#miniInhibit') as HTMLCanvasElement;
@@ -638,18 +743,28 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     // 1. Synthesize Ground-Truth World Bit-Board
     board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
 
-    // 2. Step 500k-1M SoA Outward-Branching INHIBIT Network
+    // 2. Step 500k-1M SoA Outward-Branching INHIBIT Network (Signal Fire vs Signal Content!)
     lastStats = net.step(worldString);
+    internalSnap = net.getInternalWorldSnapshot();
 
     // 3. Synthesize Layer-0 Motor Bit-Board & Compute Error + Pure INHIBIT Surprise
     board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
     lastMetrics = board.computeError();
 
-    // 4. Record in Rosetta Stone
+    // 4. Fuse ALL active layer predictions (z = 0..15) into ONE unified Internal World 1-bit Resonance Profile!
+    if (activePage === 'mind' || renderOpts.boardMode === 'internal') {
+      internalMetrics = board.synthesizeInternalWorld(
+        internalSnap.layers,
+        internalFusionMode,
+        phaseDrift,
+      );
+    }
+
+    // 5. Record in Rosetta Stone
     rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
 
-    // 5. Optional Web Audio Layer-0 fluid continuous chirp synth
-    if (triggerAudio && audio.enabled) {
+    // 6. Optional Web Audio Layer-0 fluid continuous chirp synth — triggered by Motor Port FIRE!
+    if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
       const scanline =
         audio.mode === 'pdm'
           ? board.extractScanlinePDM(board.motor, board.height >> 1)
@@ -661,8 +776,33 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     updateUI();
   }
 
+  function drawMindPage(nowSec = performance.now() / 1000): void {
+    renderer.renderInternalWorldCanvas(
+      internalWorldCanvas,
+      board,
+      internalSnap,
+      internalViewMode,
+      renderOpts.barcodeStyle ?? 'blocks',
+      nowSec,
+    );
+    galleryHits = renderer.renderMoireBarcodeGallery(
+      moireGalleryCanvas,
+      internalSnap,
+      galleryBarcodeStyle,
+      nowSec,
+      selectedGalleryZ,
+    );
+  }
+
   function drawActivePage(): void {
     if (activePage === 'world') {
+      if (renderOpts.boardMode === 'internal' && internalMetrics.activeLayers === 0) {
+        internalMetrics = board.synthesizeInternalWorld(
+          internalSnap.layers,
+          internalFusionMode,
+          phaseDrift,
+        );
+      }
       const { drawnBranches } = renderer.renderViewport(
         baseCanvas,
         glCanvas,
@@ -672,8 +812,17 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         renderOpts,
       );
       (root.querySelector('#glModeBadge') as HTMLElement).textContent = renderer.usingWebGL2
-        ? `WEBGL2 · ${fmtNum(drawnBranches)} LINES`
-        : `2D · ${fmtNum(drawnBranches)} LINES`;
+        ? `GL2 · ${fmtNum(drawnBranches)}`
+        : `2D · ${fmtNum(drawnBranches)}`;
+    } else if (activePage === 'mind') {
+      if (internalMetrics.activeLayers === 0) {
+        internalMetrics = board.synthesizeInternalWorld(
+          internalSnap.layers,
+          internalFusionMode,
+          phaseDrift,
+        );
+      }
+      drawMindPage();
     } else if (activePage === 'error') {
       renderer.renderMiniBoard(miniWorld, board, 'world');
       renderer.renderMiniBoard(miniMotor, board, 'motor');
@@ -812,9 +961,52 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   function updateUI(): void {
     (root.querySelector('#tickBadge') as HTMLElement).textContent = `T ${String(lastStats.tick).padStart(4, '0')}`;
     (root.querySelector('#hudTopLeft') as HTMLElement).textContent =
-      `NODES ${fmtNum(lastStats.terminalCount)} · BR ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
+      `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
     (root.querySelector('#hudBottomRight') as HTMLElement).textContent =
-      `ZOOM ${renderOpts.zoom.toFixed(1)}x · ${renderOpts.showBackground ? 'BG ON' : 'BG OFF'} · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
+      `${renderOpts.zoom.toFixed(1)}x · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
+
+    if (activePage === 'mind') {
+      const cohBadge = root.querySelector('#internalCohBadge') as HTMLElement | null;
+      if (cohBadge) {
+        cohBadge.textContent = `${internalMetrics.activeLayers}L · ${Math.round(internalSnap.coherence * 100)}%`;
+      }
+      const fireBadge = root.querySelector('#motorFireBadge') as HTMLElement | null;
+      if (fireBadge) {
+        fireBadge.textContent = `FIRE ${internalSnap.totalMotorFires}`;
+      }
+      const layerTag = root.querySelector('#galleryLayerTag') as HTMLElement | null;
+      const wordVal = root.querySelector('#galleryWordVal') as HTMLElement | null;
+      if (layerTag && wordVal) {
+        if (selectedGalleryZ !== null) {
+          const L = internalSnap.layers[selectedGalleryZ];
+          layerTag.textContent = `z${selectedGalleryZ} (${L?.terminalCount ?? 0}n)`;
+          wordVal.textContent = L?.word || 'A';
+        } else {
+          layerTag.textContent = `ALL z0–15`;
+          wordVal.textContent = internalSnap.masterWordGroup;
+        }
+      }
+
+      const fireStrip = root.querySelector('#motorFireStrip') as HTMLElement | null;
+      if (fireStrip) {
+        fireStrip.innerHTML = internalSnap.motorPorts
+          .map(
+            (mp) => `
+            <div class="motor-cell ${mp.firedThisTick ? 'is-fired' : ''}" title="Motor M${mp.index} · Fire Charge ${mp.charge}% · Content: ${mp.word}">
+              <div class="motor-cell-head">
+                <span>M${mp.index}</span>
+                <span style="color:${mp.firedThisTick ? '#00B800' : '#000'}">${mp.firedThisTick ? '● FIRE' : `${mp.charge}%`}</span>
+              </div>
+              <div class="motor-charge-track">
+                <div class="motor-charge-fill" style="width:${mp.firedThisTick ? 100 : mp.charge}%;"></div>
+              </div>
+              <div class="motor-cell-word">${mp.word || 'A'}</div>
+            </div>
+          `,
+          )
+          .join('');
+      }
+    }
 
     if (activePage === 'speak') {
       renderLiveOscilloscope(performance.now() / 1000);
@@ -859,7 +1051,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         badge.className = 'badge-tag badge-r';
       } else {
         fill.style.background = '#0000FF';
-        badge.textContent = `COHERENCE ${Math.round(lastMetrics.coherence * 100)}%`;
+        badge.textContent = `COH ${Math.round(lastMetrics.coherence * 100)}%`;
         badge.className = 'badge-tag badge-b';
       }
 
@@ -868,7 +1060,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       (root.querySelector('#statCounts') as HTMLElement).textContent =
         `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.branchCount)}`;
       (root.querySelector('#statHubs') as HTMLElement).textContent =
-        `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)} snaps)`;
+        `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
       (root.querySelector('#statFrozen') as HTMLElement).textContent =
         `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
 
@@ -918,7 +1110,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
       if (togglePermBtn) {
         togglePermBtn.disabled = false;
-        togglePermBtn.textContent = isPerm ? 'UNLOCK PERMANENT' : 'LOCK PERMANENT';
+        togglePermBtn.innerHTML = isPerm ? `${ICO.unlock} UNLOCK` : `${ICO.lock} LOCK`;
         togglePermBtn.className = isPerm ? 'retro-btn is-black' : 'retro-btn';
       }
 
@@ -974,7 +1166,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
       svg.querySelectorAll('.micro-op').forEach((el) => {
         el.addEventListener('click', () => {
-          if (isPerm) return; // Locked permanent memory cannot mutate until explicitly unlocked
+          if (isPerm) return;
           const i = parseInt(el.getAttribute('data-idx') ?? '0', 10);
           const nextOps = unpackGenome(b.genomeLo, b.genomeHi, b.genomeLen);
           if (nextOps[i]) {
@@ -989,19 +1181,19 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const status = isPerm
         ? '<span class="badge-tag badge-k">PERMANENT LOCKED</span>'
         : b.flags & FLAG_FROZEN
-          ? '<span class="badge-tag badge-g">FROZEN MEMORY</span>'
+          ? '<span class="badge-tag badge-g">FROZEN</span>'
           : b.flags & FLAG_WINNER
             ? '<span class="badge-tag badge-g">WINNER</span>'
-            : '<span class="badge-tag badge-b">EXPLORING</span>';
+            : '<span class="badge-tag badge-b">ACTIVE</span>';
 
       readout.innerHTML = `
-        <div class="trace-row"><strong>BRANCH #${b.id} (z=${b.z}, maxLen ${maxLenForDepth(b.z)})</strong>${status}</div>
-        <div class="trace-row"><span>4-Bit Hex (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
-        <div class="trace-row"><span>Arriving Word</span><strong>${b.outWord}</strong></div>
-        <div class="trace-row"><span>Dst Preset Pred</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
-        <div class="trace-row"><span>INHIBIT (A &amp; ~P)</span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${b.surpriseBits} bits · trust ${b.trust}</strong></div>
+        <div class="trace-row"><strong>BR #${b.id} (z=${b.z})</strong>${status}</div>
+        <div class="trace-row"><span>HEX (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
+        <div class="trace-row"><span>WORD</span><strong>${b.outWord}</strong></div>
+        <div class="trace-row"><span>PRED</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
+        <div class="trace-row"><span>INH (A &amp; ~P)</span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${b.surpriseBits}b · T${b.trust}</strong></div>
         <div class="trace-row">
-          <span>Consolidation</span>
+          <span>LOCK</span>
           <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
         </div>
         <div class="consol-track"><div class="consol-fill" style="width:${isPerm ? 100 : consolPct}%;background:${isPerm ? '#000000' : '#00B800'};"></div></div>
@@ -1018,31 +1210,31 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     if (renderOpts.selectedTerminalId !== null) {
       if (togglePermBtn) {
         togglePermBtn.disabled = true;
-        togglePermBtn.textContent = 'SELECT A BRANCH';
+        togglePermBtn.innerHTML = `${ICO.lock} --`;
         togglePermBtn.className = 'retro-btn';
       }
       const t = net.inspectTerminal(renderOpts.selectedTerminalId);
       if (!t) return;
       const roleName =
-        t.role === ROLE_INPUT_PORT ? 'INPUT PORT' : t.role === ROLE_MOTOR_PORT ? 'MOTOR PORT' : 'CRYSTALLIZED HUB';
-      const dirLabel = t.dir > 0 ? '↑ UP (z+1)' : t.dir < 0 ? '↓ DOWN (z-1)' : 'PORT';
+        t.role === ROLE_INPUT_PORT ? 'IN' : t.role === ROLE_MOTOR_PORT ? 'M0' : 'HUB';
+      const dirLabel = t.dir > 0 ? '↑ z+1' : t.dir < 0 ? '↓ z-1' : 'PORT';
 
       svg.innerHTML = `
         <circle cx="77" cy="112" r="36" fill="#000" />
         <circle cx="75" cy="110" r="36" fill="#fff" stroke="${t.role === ROLE_INPUT_PORT ? '#FF0000' : t.role === ROLE_MOTOR_PORT ? '#00B800' : '#0000FF'}" stroke-width="3" />
         <text x="75" y="106" text-anchor="middle" font-size="13" font-family="monospace" font-weight="800" fill="#000">INHIBIT</text>
         <text x="75" y="124" text-anchor="middle" font-size="11" font-family="monospace" font-weight="800" fill="#0000FF">${dirLabel}</text>
-        <text x="75" y="170" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">z=${t.z} · 1/${speedStrideForDepth(t.z)}x speed</text>
+        <text x="75" y="170" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">z=${t.z} · 1/${speedStrideForDepth(t.z)}x</text>
         <text x="75" y="186" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">FAN-IN: ${t.fanIn}</text>
       `;
 
       readout.innerHTML = `
-        <div class="trace-row"><strong>TERMINAL #${t.id}</strong><span class="badge-tag badge-k">${roleName}</span></div>
-        <div class="trace-row"><span>Depth Gradient z</span><strong>z=${t.z} (maxLen ${maxLenForDepth(t.z)}, stride ${speedStrideForDepth(t.z)})</strong></div>
-        <div class="trace-row"><span>Preset Prediction</span><strong>${t.presetPredWord}</strong></div>
-        <div class="trace-row"><span>Arriving Signal</span><strong>${t.arrivingWord}</strong></div>
-        <div class="trace-row"><span>INHIBIT Output</span><strong style="color:${t.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${t.surpriseWord} (${t.surpriseBits}b)</strong></div>
-        <div class="trace-row"><span>Convergent Branches</span><strong>${t.fanIn} incoming</strong></div>
+        <div class="trace-row"><strong>T#${t.id}</strong><span class="badge-tag badge-k">${roleName}</span></div>
+        <div class="trace-row"><span>z / LEN</span><strong>z=${t.z} (${maxLenForDepth(t.z)})</strong></div>
+        <div class="trace-row"><span>PRED</span><strong>${t.presetPredWord}</strong></div>
+        <div class="trace-row"><span>CONTENT</span><strong>${t.arrivingWord}</strong></div>
+        <div class="trace-row"><span>FIRE CHARGE</span><strong>${t.fireCharge}% (T${t.lastFireTick})</strong></div>
+        <div class="trace-row"><span>INH</span><strong style="color:${t.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${t.surpriseWord} (${t.surpriseBits}b)</strong></div>
       `;
     }
   }
@@ -1054,17 +1246,17 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     });
   });
 
-  // --- Global Play/Pause & Sound ---
+  // --- Global Play/Pause & Sound (Icon-First) ---
   playPauseBtn.addEventListener('click', () => {
     running = !running;
-    playPauseBtn.innerHTML = running ? '&#9646;&#9646; RUN' : '&#9654; PAUSE';
-    playPauseBtn.className = running ? 'retro-btn is-green' : 'retro-btn is-red';
+    playPauseBtn.innerHTML = running ? ICO.pause : ICO.play;
+    playPauseBtn.className = running ? 'retro-btn icon-only is-green' : 'retro-btn icon-only is-red';
   });
 
   soundToggleBtn.addEventListener('click', () => {
     audio.setEnabled(!audio.enabled);
-    soundToggleBtn.textContent = audio.enabled ? 'SOUND: ON' : 'SOUND: OFF';
-    soundToggleBtn.className = audio.enabled ? 'retro-btn is-blue' : 'retro-btn';
+    soundToggleBtn.innerHTML = audio.enabled ? ICO.soundOn : ICO.soundOff;
+    soundToggleBtn.className = audio.enabled ? 'retro-btn icon-only is-blue' : 'retro-btn icon-only';
     if (audio.enabled) {
       const scan =
         audio.mode === 'pdm'
@@ -1105,7 +1297,6 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const toggleBgBtn = root.querySelector('#toggleBgBtn') as HTMLButtonElement;
   toggleBgBtn.addEventListener('click', () => {
     renderOpts.showBackground = !renderOpts.showBackground;
-    toggleBgBtn.textContent = renderOpts.showBackground ? 'BG: ON' : 'BG: OFF';
     toggleBgBtn.classList.toggle('is-black', renderOpts.showBackground);
     drawActivePage();
     updateUI();
@@ -1121,7 +1312,6 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const toggleActiveOnlyBtn = root.querySelector('#toggleActiveOnlyBtn') as HTMLButtonElement;
   toggleActiveOnlyBtn.addEventListener('click', () => {
     renderOpts.activeOnly = !renderOpts.activeOnly;
-    toggleActiveOnlyBtn.textContent = renderOpts.activeOnly ? 'ACTIVE ONLY' : 'ALL LINES';
     toggleActiveOnlyBtn.classList.toggle('is-blue', renderOpts.activeOnly);
     drawActivePage();
   });
@@ -1131,6 +1321,65 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     renderOpts.showGlyphs = !renderOpts.showGlyphs;
     toggleGlyphsBtn.classList.toggle('is-black', renderOpts.showGlyphs);
     drawActivePage();
+  });
+
+  const barcodeCycle: BarcodeStyle[] = ['blocks', 'lines', 'dots'];
+  (root.querySelector('#cycleBarcodeStyleBtn') as HTMLButtonElement).addEventListener('click', () => {
+    const idx = barcodeCycle.indexOf(renderOpts.barcodeStyle ?? 'blocks');
+    renderOpts.barcodeStyle = barcodeCycle[(idx + 1) % barcodeCycle.length];
+    drawActivePage();
+  });
+
+  // --- Page 2: MIND (Internal World Fusion, View Mode & Moiré Gallery Controls) ---
+  root.querySelectorAll('.fusion-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      root.querySelectorAll('.fusion-mode-btn').forEach((b) => b.classList.remove('is-black'));
+      btn.classList.add('is-black');
+      internalFusionMode = btn.getAttribute('data-fusion') as InternalFusionMode;
+      internalMetrics = board.synthesizeInternalWorld(
+        internalSnap.layers,
+        internalFusionMode,
+        phaseDrift,
+      );
+      drawMindPage();
+      updateUI();
+    });
+  });
+
+  root.querySelectorAll('.mind-view-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      root.querySelectorAll('.mind-view-btn').forEach((b) => b.classList.remove('is-blue'));
+      btn.classList.add('is-blue');
+      internalViewMode = btn.getAttribute('data-view') as InternalViewMode;
+      drawMindPage();
+    });
+  });
+
+  root.querySelectorAll('.gal-style-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      root.querySelectorAll('.gal-style-btn').forEach((b) => b.classList.remove('is-black'));
+      btn.classList.add('is-black');
+      galleryBarcodeStyle = btn.getAttribute('data-style') as BarcodeStyle;
+      drawMindPage();
+    });
+  });
+
+  moireGalleryCanvas.addEventListener('click', (ev) => {
+    const rect = moireGalleryCanvas.getBoundingClientRect();
+    const x = ((ev.clientX - rect.left) / rect.width) * moireGalleryCanvas.width;
+    const y = ((ev.clientY - rect.top) / rect.height) * moireGalleryCanvas.height;
+    let bestZ: number | null = null;
+    let bestD = 9999;
+    for (const c of galleryHits) {
+      const d = Math.hypot(x - c.cx, y - c.cy);
+      if (d <= c.r && d < bestD) {
+        bestD = d;
+        bestZ = c.z;
+      }
+    }
+    selectedGalleryZ = selectedGalleryZ === bestZ ? null : bestZ;
+    drawMindPage();
+    updateUI();
   });
 
   const depthCutoffSlider = root.querySelector('#depthCutoffSlider') as HTMLInputElement;
@@ -1191,7 +1440,6 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   fsBgBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     toggleBgBtn.click();
-    fsBgBtn.textContent = renderOpts.showBackground ? 'BG: ON' : 'BG: OFF';
     fsBgBtn.classList.toggle('is-black', renderOpts.showBackground);
   });
 
@@ -1213,8 +1461,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   fsRunBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     playPauseBtn.click();
-    fsRunBtn.textContent = running ? 'RUN' : 'PAUSE';
-    fsRunBtn.className = running ? 'retro-btn is-green' : 'retro-btn is-red';
+    fsRunBtn.innerHTML = running ? ICO.pause : ICO.play;
+    fsRunBtn.className = running ? 'retro-btn icon-only is-green' : 'retro-btn icon-only is-red';
   });
 
   window.addEventListener('resize', () => {
@@ -1494,8 +1742,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const autoSongBtn = root.querySelector('#autoSongBtn') as HTMLButtonElement;
   autoSongBtn.addEventListener('click', () => {
     autoSong = !autoSong;
-    autoSongBtn.textContent = autoSong ? 'AUTO-CYCLE: ON' : 'AUTO-CYCLE: OFF';
-    autoSongBtn.className = autoSong ? 'retro-btn is-black' : 'retro-btn';
+    autoSongBtn.className = autoSong ? 'retro-btn icon-only is-black' : 'retro-btn icon-only';
   });
 
   (root.querySelector('#hearMotorBtn') as HTMLButtonElement).addEventListener('click', () => {
@@ -1639,16 +1886,16 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const wakeLockBtn = root.querySelector('#wakeLockBtn') as HTMLButtonElement;
   wakeLockBtn.addEventListener('click', async () => {
     const ok = await pwa.setWakeLock(!pwa.wakeLockActive);
-    wakeLockBtn.textContent = ok ? 'WAKE LOCK: ON' : 'WAKE LOCK: OFF';
+    wakeLockBtn.innerHTML = ok ? `${ICO.sun} ON` : `${ICO.sun} WAKE`;
     wakeLockBtn.className = ok ? 'retro-btn is-green' : 'retro-btn';
   });
 
   const autoCatchBtn = root.querySelector('#autoCatchBtn') as HTMLButtonElement;
   autoCatchBtn.addEventListener('click', () => {
     pwa.autoCatchUp = !pwa.autoCatchUp;
-    autoCatchBtn.textContent = pwa.autoCatchUp
-      ? 'AUTO CATCH-UP ON RESUME: ON'
-      : 'AUTO CATCH-UP ON RESUME: OFF';
+    autoCatchBtn.innerHTML = pwa.autoCatchUp
+      ? `${ICO.cycle} RESUME: ON`
+      : `${ICO.cycle} RESUME: OFF`;
     autoCatchBtn.className = pwa.autoCatchUp ? 'retro-btn is-black' : 'retro-btn';
   });
 
@@ -1670,6 +1917,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   (root.querySelector('#catchUpBtn') as HTMLButtonElement).addEventListener('click', () => {
     const res = net.runCatchUp(500, worldString);
     lastStats = res.stats;
+    internalSnap = net.getInternalWorldSnapshot();
     board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
     lastMetrics = board.computeError();
     const tps = Math.round((res.ticksRun / res.elapsedMs) * 1000);
@@ -1684,8 +1932,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     const catchTicks = Math.max(20, Math.min(800, Math.round(elapsedSec * 4)));
     const res = net.runCatchUp(catchTicks, worldString);
     lastStats = res.stats;
+    internalSnap = net.getInternalWorldSnapshot();
     (root.querySelector('#pwaResumeNote') as HTMLElement).textContent =
-      `Resumed after ${Math.round(elapsedSec)}s -> +${catchTicks} ticks (${res.elapsedMs.toFixed(0)} ms)`;
+      `+${catchTicks}t (${res.elapsedMs.toFixed(0)} ms)`;
     drawActivePage();
     updateUI();
   };
@@ -1693,11 +1942,11 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   void pwa.loadMeta().then((meta) => {
     if (meta) {
       (root.querySelector('#pwaSnapNote') as HTMLElement).textContent =
-        `Saved T ${meta.tick} · ${fmtNum(meta.branchCount)} br (${fmtBytes(meta.byteLength)})`;
+        `T ${meta.tick} · ${fmtNum(meta.branchCount)} br (${fmtBytes(meta.byteLength)})`;
     }
   });
 
-  // Initial warm-up ticks so Circle-Ring canopy & Rosetta Stone start alive
+  // Initial warm-up ticks so Circle-Ring canopy & Internal World start alive
   for (let i = 0; i < 6; i++) {
     stepSimulation(false);
   }
@@ -1707,6 +1956,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     if (running && now - lastStepAt >= 1000 / tickHz) {
       lastStepAt = now;
       stepSimulation(true);
+    } else if (activePage === 'mind' && running) {
+      drawMindPage(now / 1000);
     } else if (activePage === 'speak' && pipeline.mode !== 'manual') {
       renderLiveOscilloscope(now / 1000);
     }

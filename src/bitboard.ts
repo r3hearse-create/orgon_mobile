@@ -4,7 +4,21 @@ import { compileWaveString, popcount32 } from './grammar.ts';
 
 export type GeomMode = 'radial' | 'grating' | 'hybrid';
 export type AluOp = 'XOR' | 'AND' | 'MAJ';
-export type BoardViewMode = 'rgb3' | 'world' | 'motor' | 'error' | 'inhibit';
+export type BoardViewMode = 'rgb3' | 'world' | 'motor' | 'error' | 'inhibit' | 'internal';
+export type InternalFusionMode = 'weighted_maj' | 'shells' | 'xor';
+
+export interface InternalLayerInput {
+  z: number;
+  word: string;
+  surprise: number;
+  energy: number;
+}
+
+export interface InternalWorldMetrics {
+  activeLayers: number;
+  density: number;
+  coherence: number;
+}
 
 export interface ErrorMetrics {
   errorRate: number; // 0..1 (0 = lock, 0.5 = random static, 1 = exact anti-phase)
@@ -32,6 +46,7 @@ export class BitBoardEngine {
   readonly error: Uint32Array;
   readonly ePlus: Uint32Array; // World & ~Motor (undershoot / faint)
   readonly eMinus: Uint32Array; // ~World & Motor (overshoot / excess)
+  readonly internalWorld: Uint32Array; // Unified multi-layer resonance profile combining z = 0..15!
 
   // Local chunk error density (chunksX * chunksY)
   readonly chunkError: Float32Array;
@@ -55,6 +70,7 @@ export class BitBoardEngine {
     this.error = new Uint32Array(this.wordCount);
     this.ePlus = new Uint32Array(this.wordCount);
     this.eMinus = new Uint32Array(this.wordCount);
+    this.internalWorld = new Uint32Array(this.wordCount);
 
     this.chunkError = new Float32Array(chunksX * chunksY);
     this.chunkWorld = new Float32Array(chunksX * chunksY);
@@ -255,11 +271,163 @@ export class BitBoardEngine {
   }
 
   /**
+   * Combine ALL active layer predictions (z = 0..15) into ONE unified 1-bit Internal World resonance profile.
+   * - weighted_maj: Confidence-weighted multi-scale majority interference (coherent layers reinforce; disagreement carves crisp moiré)
+   * - shells: Concentric depth shells mapping z=0 (center motor core) -> z=15 (outer deep crystal rim) with XOR boundary moiré
+   * - xor: Pure multi-layer XOR superposition across all active layers
+   */
+  synthesizeInternalWorld(
+    layers: readonly InternalLayerInput[],
+    fusionMode: InternalFusionMode = 'weighted_maj',
+    phaseDrift = 0,
+  ): InternalWorldMetrics {
+    const W = this.width;
+    const H = this.height;
+    const halfW = W >> 1;
+    const halfH = H >> 1;
+    const wordsPerRow = W >>> 5;
+    const lut = this.sqrtLut;
+    const lutMax = lut.length - 1;
+    const drift = phaseDrift & 255;
+
+    // Compile only active layers with non-empty word content (up to 16 layers)
+    const active: Array<{
+      z: number;
+      cx: number;
+      cy: number;
+      baseFreq: number;
+      chirp: number;
+      duty: number;
+      phase: number;
+      weight: number;
+    }> = [];
+
+    let cohSum = 0;
+    for (let i = 0; i < layers.length; i++) {
+      const L = layers[i];
+      if (!L.word || !L.word.trim()) continue;
+      const comp = compileWaveString(L.word, W, H);
+      const reg = comp.regs[0];
+      if (!reg) continue;
+      // Scale spatial frequency by depth z: surface z=0 = fine crisp ripples, deep z=15 = broad macro contours
+      const depthScale = Math.max(1, Math.round(reg.baseFreq * (1.2 - L.z * 0.045)));
+      // Place each layer's wave center on a balanced spiral around center so layers create rich radial moiré
+      const angle = (L.z * 2.399963) + (reg.phase / 255) * 0.4;
+      const offsetR = L.z === 0 ? 0 : Math.min(halfW * 0.34, 8 + L.z * 3.2);
+      const cx = (halfW + Math.cos(angle) * offsetR) | 0;
+      const cy = (halfH + Math.sin(angle) * offsetR) | 0;
+      const conf = Math.max(0.15, 1 - L.surprise);
+      const weight = Math.max(1, Math.round(conf * (4 + L.energy * 6)));
+      cohSum += conf;
+
+      active.push({
+        z: L.z,
+        cx,
+        cy,
+        baseFreq: depthScale,
+        chirp: reg.chirp,
+        duty: reg.duty,
+        phase: (reg.phase + L.z * 17) & 255,
+        weight,
+      });
+    }
+
+    if (active.length === 0) {
+      this.internalWorld.fill(0);
+      return { activeLayers: 0, density: 0, coherence: 0 };
+    }
+
+    const nAct = active.length;
+    const maxR = Math.max(1, Math.min(halfW, halfH));
+    let ones = 0;
+
+    for (let y = 0; y < H; y++) {
+      const rowBase = y * wordsPerRow;
+      const dyC = y - halfH;
+      const dyC2 = dyC * dyC;
+
+      for (let wx = 0; wx < wordsPerRow; wx++) {
+        let wordBits = 0;
+        const xStart = wx << 5;
+
+        for (let b = 0; b < 32; b++) {
+          const x = xStart + b;
+          let outBit = 0;
+
+          if (fusionMode === 'shells') {
+            const dxC = x - halfW;
+            const cD2 = dxC * dxC + dyC2;
+            const cDist = cD2 <= lutMax ? lut[cD2] : (Math.sqrt(cD2) | 0);
+            const shellIdx = Math.min(nAct - 1, Math.floor((cDist / maxR) * nAct));
+            const L = active[shellIdx];
+            const dx = x - L.cx;
+            const dy = y - L.cy;
+            const d2 = dx * dx + dy * dy;
+            const dist = d2 <= lutMax ? lut[d2] : (Math.sqrt(d2) | 0);
+            const ph = (dist * L.baseFreq + ((L.chirp * d2) >> 6) + L.phase + drift) & 255;
+            outBit = ph < L.duty ? 1 : 0;
+            // XOR with neighbor shell at boundary for organic moiré seam
+            if (shellIdx + 1 < nAct) {
+              const L2 = active[shellIdx + 1];
+              const dx2 = x - L2.cx;
+              const dy2 = y - L2.cy;
+              const d2b = dx2 * dx2 + dy2 * dy2;
+              const dist2 = d2b <= lutMax ? lut[d2b] : (Math.sqrt(d2b) | 0);
+              const ph2 = (dist2 * L2.baseFreq + L2.phase + drift) & 255;
+              if ((cDist & 7) < 2) outBit ^= ph2 < L2.duty ? 1 : 0;
+            }
+          } else if (fusionMode === 'xor') {
+            let acc = 0;
+            for (let k = 0; k < nAct; k++) {
+              const L = active[k];
+              const dx = x - L.cx;
+              const dy = y - L.cy;
+              const d2 = dx * dx + dy * dy;
+              const dist = d2 <= lutMax ? lut[d2] : (Math.sqrt(d2) | 0);
+              const ph = (dist * L.baseFreq + ((L.chirp * d2) >> 6) + L.phase + drift) & 255;
+              acc ^= ph < L.duty ? 1 : 0;
+            }
+            outBit = acc;
+          } else {
+            // weighted_maj: confidence-weighted multi-scale resonance vote
+            let vote = 0;
+            for (let k = 0; k < nAct; k++) {
+              const L = active[k];
+              const dx = x - L.cx;
+              const dy = y - L.cy;
+              const d2 = dx * dx + dy * dy;
+              const dist = d2 <= lutMax ? lut[d2] : (Math.sqrt(d2) | 0);
+              const ph = (dist * L.baseFreq + ((L.chirp * d2) >> 6) + L.phase + drift) & 255;
+              vote += ph < L.duty ? L.weight : -L.weight;
+            }
+            outBit = vote >= 0 ? 1 : 0;
+          }
+
+          if (outBit) {
+            wordBits |= 1 << b;
+          }
+        }
+
+        const u32 = wordBits >>> 0;
+        this.internalWorld[rowBase + wx] = u32;
+        ones += popcount32(u32);
+      }
+    }
+
+    return {
+      activeLayers: nAct,
+      density: ones / this.totalPixels,
+      coherence: cohSum / nAct,
+    };
+  }
+
+  /**
    * Render packed bit-planes to an RGBA ImageData buffer.
-   * - rgb3:  White (0/0 lock), Green #00B800 (1/1 lock), Red #FF0000 (undershoot W&~M), Blue #0000FF (overshoot ~W&M)
-   * - world: Crisp 1-bit Black on White (or Red on White when tint=true)
-   * - motor: Crisp 1-bit Black on White (or Green on White when tint=true)
-   * - error: Crisp 1-bit Black on White (or Blue on White when tint=true)
+   * - rgb3:     White (0/0 lock), Green #00B800 (1/1 lock), Red #FF0000 (undershoot W&~M), Blue #0000FF (overshoot ~W&M)
+   * - world:    Crisp 1-bit Black on White (or Red on White when tint=true)
+   * - motor:    Crisp 1-bit Black on White (or Green on White when tint=true)
+   * - error:    Crisp 1-bit Black on White (or Blue on White when tint=true)
+   * - internal: Crisp 1-bit Pure Black on Pure White unified multi-layer Internal World resonance profile
    */
   renderRGBA(
     rgba: Uint8ClampedArray,
@@ -269,7 +437,6 @@ export class BitBoardEngine {
     const wc = this.wordCount;
     const W = this.world;
     const M = this.motor;
-    const E = this.error;
 
     if (mode === 'rgb3') {
       for (let wi = 0; wi < wc; wi++) {
@@ -316,11 +483,13 @@ export class BitBoardEngine {
           ? this.motor
           : mode === 'inhibit'
             ? this.ePlus
-            : this.error;
+            : mode === 'internal'
+              ? this.internalWorld
+              : this.error;
     let rOn = 0;
     let gOn = 0;
     let bOn = 0;
-    if (tintedMini) {
+    if (tintedMini && mode !== 'internal') {
       if (mode === 'world') {
         rOn = 255;
         gOn = 0;

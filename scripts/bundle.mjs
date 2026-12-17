@@ -66,9 +66,9 @@ ${bundledJs}
 `;
 
 const manifest = {
-  name: 'WAVE·CPU v2 — Bitwise Resonance AI',
-  short_name: 'WAVE·CPU',
-  description: 'Circle-Ring outward-branching Pure INHIBIT Wave CPU & Acoustic Synthesizer',
+  name: 'ORGON — WAVE·CPU v2',
+  short_name: 'ORGON',
+  description: 'Circle-Ring outward-branching Pure INHIBIT Wave CPU & Internal World Moiré Barcodes',
   start_url: './index.html',
   display: 'standalone',
   background_color: '#ffffff',
@@ -83,7 +83,7 @@ const manifest = {
   ],
 };
 
-const swJs = `const CACHE_NAME = 'wave-cpu-v2.3-cache';
+const swJs = `const CACHE_NAME = 'orgon-mobile-v2.5-cache';
 const ASSETS = ['./', './index.html', './wave-cpu.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

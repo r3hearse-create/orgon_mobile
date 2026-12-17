@@ -31,6 +31,7 @@ export const FLAG_FROZEN = 8;
 export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators are locked against mutation/pruning!
 
 export const CONSOLIDATION_THRESHOLD = 100;
+export const MOTOR_FIRE_THRESHOLD = 100;
 
 export interface DepthProfileBin {
   z: number;
@@ -38,6 +39,36 @@ export interface DepthProfileBin {
   maxLen: number;
   terminalCount: number;
   avgSurprise: number;
+}
+
+export interface LayerContentState {
+  z: number;
+  terminalId: number;
+  word: string;
+  predWord: string;
+  surprise: number; // 0..1
+  energy: number; // 0..1
+  terminalCount: number;
+}
+
+export interface MotorPortState {
+  index: number;
+  terminalId: number;
+  word: string;
+  charge: number; // 0..100 accumulated fire charge
+  firedThisTick: boolean;
+  lastFireTick: number;
+  surpriseBits: number;
+}
+
+export interface InternalWorldSnapshot {
+  tick: number;
+  layers: LayerContentState[];
+  motorPorts: MotorPortState[];
+  firedMask: number;
+  totalMotorFires: number;
+  masterWordGroup: string;
+  coherence: number;
 }
 
 export interface NetworkStats {
@@ -57,6 +88,8 @@ export interface NetworkStats {
   brainBytesUsed: number;
   avgSurprise: number;
   motorWord: string;
+  motorFiredMask: number;
+  totalMotorFires: number;
   deepestWord: string;
   depthProfile: DepthProfileBin[];
 }
@@ -75,6 +108,8 @@ export interface InspectedTerminal {
   surpriseBits: number;
   fanIn: number;
   lastHopTick: number;
+  fireCharge: number;
+  lastFireTick: number;
   incomingBranchIds: number[];
 }
 
@@ -154,6 +189,8 @@ export class WaveSoANetwork {
   readonly termFirstOut: Int32Array; // O(1) outgoing wavefront fan-out linked list
   readonly termNextInCell: Int32Array; // spatial hash list for growth snap only
   readonly termLastHopTick: Uint32Array; // exact tick when last live signal arrived
+  readonly termFireCharge: Uint16Array; // accumulated signal fire energy (triggers motor execution >= 100)
+  readonly termFiredTick: Uint32Array; // exact tick when this terminal last fired its motor pulse
 
   // --- Structure-of-Arrays: Branches ---
   readonly brSrc: Uint32Array;
@@ -196,6 +233,8 @@ export class WaveSoANetwork {
   convergentHubs = 0;
   frozenBranches = 0;
   permanentBranches = 0;
+  motorFiredMask = 0;
+  totalMotorFires = 0;
 
   snapRadius: number;
   activeBudget: number;
@@ -212,13 +251,16 @@ export class WaveSoANetwork {
   private depthTermCounts = new Uint32Array(16);
   private depthSurpriseSum = new Float32Array(16);
   private depthSurpriseN = new Uint32Array(16);
+  private depthBestTerm = new Int32Array(16);
+  private depthBestErr = new Uint8Array(16);
+  private depthActiveCount = new Uint32Array(16);
 
   constructor(config: SoANetworkConfig = {}) {
     this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
     this.portLayout = config.portLayout ?? 'circle';
-    this.snapRadius = config.snapRadius ?? 0.024;
+    this.snapRadius = config.snapRadius ?? 0.048;
     this.activeBudget = config.activeBudget ?? 6000;
-    this.growthPerTick = config.growthPerTick ?? 18;
+    this.growthPerTick = config.growthPerTick ?? 7;
     this.pruneThreshold = config.pruneThreshold ?? 24;
     this.rng = createRng(config.seed ?? 2026);
 
@@ -248,6 +290,11 @@ export class WaveSoANetwork {
     this.termNextInCell = new Int32Array(N);
     this.termNextInCell.fill(-1);
     this.termLastHopTick = new Uint32Array(N);
+    this.termFireCharge = new Uint16Array(N);
+    this.termFiredTick = new Uint32Array(N);
+
+    this.depthBestTerm.fill(-1);
+    this.depthBestErr.fill(255);
 
     this.brSrc = new Uint32Array(N);
     this.brDst = new Uint32Array(N);
@@ -753,17 +800,26 @@ export class WaveSoANetwork {
       this.growBurst(this.growthPerTick, worldString);
     }
 
-    // 3. Score Motor Ports (t-1 receipts vs newly arrived World[t]) & commit Motor updates
+    // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (separate from signal content!)
     let activeCount = 0;
     let surpriseSum = 0;
     let frozenCount = 0;
     this.depthSurpriseSum.fill(0);
     this.depthSurpriseN.fill(0);
+    this.depthActiveCount.fill(0);
+    this.depthBestErr.fill(255);
+    this.motorFiredMask = 0;
+
+    let bestFiredMotorId = -1;
+    let bestFiredSurprise = 99;
+    let bestAnyMotorId = this.motorPortIds[0] ?? 0;
+    let bestAnySurprise = 99;
 
     const touchedMotorBranches = new Set<number>();
     for (let i = 0; i < this.motorPortIds.length; i++) {
       const mId = this.motorPortIds[i];
       let bId = this.termFirstIn[mId];
+      let chargeGain = 0;
       while (bId !== -1 && activeCount < this.activeBranchIds.length) {
         touchedMotorBranches.add(bId);
         const sBits = this.scoreBranchReceiptInhibit(bId, worldMask);
@@ -771,11 +827,13 @@ export class WaveSoANetwork {
         if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
         this.brPulse[bId] = 255;
         this.activeBranchIds[activeCount++] = bId;
+        // Signal FIRE accumulates from arriving energy; resonant (low-surprise) signals charge faster!
+        chargeGain += Math.max(5, 22 - sBits * 2);
         bId = this.brNextIn[bId];
       }
       this.resolveConvergentTerminal(mId);
 
-      // Forward-transform live signals arriving at Motor Port for t+1 prediction
+      // Forward-transform live signal CONTENT arriving at Motor Port for t+1 prediction
       bId = this.termFirstIn[mId];
       while (bId !== -1) {
         this.forwardBranchSignal(bId);
@@ -783,6 +841,31 @@ export class WaveSoANetwork {
       }
       this.commitWinningPrediction(mId);
       this.termLastHopTick[mId] = stamp;
+
+      // Leaky integrate-and-fire motor trigger
+      const nextCharge = Math.min(250, Math.floor(this.termFireCharge[mId] * 0.84) + Math.min(85, chargeGain));
+      if (nextCharge >= MOTOR_FIRE_THRESHOLD) {
+        this.termFireCharge[mId] = nextCharge - MOTOR_FIRE_THRESHOLD;
+        this.termFiredTick[mId] = stamp;
+        this.motorFiredMask |= 1 << i;
+        this.totalMotorFires++;
+        if (this.termSurpriseBits[mId] < bestFiredSurprise) {
+          bestFiredSurprise = this.termSurpriseBits[mId];
+          bestFiredMotorId = mId;
+        }
+      } else {
+        this.termFireCharge[mId] = nextCharge;
+      }
+
+      if (this.termSurpriseBits[mId] < bestAnySurprise) {
+        bestAnySurprise = this.termSurpriseBits[mId];
+        bestAnyMotorId = mId;
+      }
+      this.depthActiveCount[0]++;
+      if (this.termSurpriseBits[mId] <= this.depthBestErr[0]) {
+        this.depthBestErr[0] = this.termSurpriseBits[mId];
+        this.depthBestTerm[0] = mId;
+      }
     }
 
     // 4. TRUE HOP-BY-HOP WAVEFRONT PROPAGATION across waveCur -> waveNext!
@@ -833,6 +916,12 @@ export class WaveSoANetwork {
       this.resolveConvergentTerminal(tId);
       this.commitWinningPrediction(tId);
       this.termLastHopTick[tId] = stamp;
+      const tz = this.termZ[tId] & 15;
+      this.depthActiveCount[tz]++;
+      if (this.termSurpriseBits[tId] <= this.depthBestErr[tz]) {
+        this.depthBestErr[tz] = this.termSurpriseBits[tId];
+        this.depthBestTerm[tz] = tId;
+      }
       // Propagate signal to next-hop outgoing branches!
       this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
     }
@@ -848,21 +937,15 @@ export class WaveSoANetwork {
     this.frozenBranches = frozenCount;
     this.lastAvgSurprise = activeCount > 0 ? surpriseSum / activeCount : 0;
 
-    // Select lowest-surprise Motor Port output word-group for Layer-0 Motor Bit-Board & Sound Synth
-    let bestMotorSurprise = 99;
-    let bestMotorId = this.motorPortIds[0] ?? 0;
-    for (let i = 0; i < this.motorPortIds.length; i++) {
-      const mid = this.motorPortIds[i];
-      if (this.termSurpriseBits[mid] < bestMotorSurprise) {
-        bestMotorSurprise = this.termSurpriseBits[mid];
-        bestMotorId = mid;
-      }
+    // Motor output updates cleanly when a Motor Port fires (or on initial warm-up tick)
+    const activeMotorId = bestFiredMotorId !== -1 ? bestFiredMotorId : this.totalMotorFires === 0 ? bestAnyMotorId : -1;
+    if (activeMotorId !== -1) {
+      this.lastMotorWord = unpackWordGroup(
+        this.termArrLo[activeMotorId],
+        this.termArrHi[activeMotorId],
+        this.termArrLen[activeMotorId],
+      );
     }
-    this.lastMotorWord = unpackWordGroup(
-      this.termArrLo[bestMotorId],
-      this.termArrHi[bestMotorId],
-      this.termArrLen[bestMotorId],
-    );
 
     if (this.termCount > 0) {
       const deepId = this.termCount - 1;
@@ -1140,6 +1223,8 @@ export class WaveSoANetwork {
       surpriseBits: this.termSurpriseBits[id],
       fanIn: this.termFanIn[id],
       lastHopTick: this.termLastHopTick[id],
+      fireCharge: this.termFireCharge[id],
+      lastFireTick: this.termFiredTick[id],
       incomingBranchIds,
     };
   }
@@ -1201,9 +1286,90 @@ export class WaveSoANetwork {
     return this.branchCount > 0 ? this.inspectBranch(0) : null;
   }
 
+  /**
+   * Read the AI's unified Internal World across all 16 depth layers (z=0..15)
+   * and all Motor Ports (separating Signal Fire charge from Signal Content words).
+   */
+  getInternalWorldSnapshot(): InternalWorldSnapshot {
+    const layers: LayerContentState[] = [];
+    let maxAct = 1;
+    for (let z = 0; z < 16; z++) {
+      if (this.depthActiveCount[z] > maxAct) maxAct = this.depthActiveCount[z];
+    }
+
+    const masterWords: string[] = [];
+    const seenWords = new Set<string>();
+    let cohSum = 0;
+    let cohN = 0;
+
+    for (let z = 0; z < 16; z++) {
+      const tid = this.depthBestTerm[z];
+      const hasTerm = tid >= 0 && tid < this.termCount;
+      const word = hasTerm
+        ? unpackWordGroup(this.termArrLo[tid], this.termArrHi[tid], this.termArrLen[tid])
+        : '';
+      const predWord = hasTerm
+        ? unpackWordGroup(this.termPredLo[tid], this.termPredHi[tid], this.termPredLen[tid])
+        : '';
+      const surprise =
+        this.depthSurpriseN[z] > 0
+          ? this.depthSurpriseSum[z] / this.depthSurpriseN[z]
+          : hasTerm
+            ? this.termSurpriseBits[tid] / 32
+            : 0;
+      const energy = Math.min(1, this.depthActiveCount[z] / maxAct);
+
+      layers.push({
+        z,
+        terminalId: hasTerm ? tid : -1,
+        word,
+        predWord,
+        surprise,
+        energy,
+        terminalCount: this.depthTermCounts[z],
+      });
+
+      if (hasTerm && word) {
+        cohSum += Math.max(0, 1 - surprise);
+        cohN++;
+        const parts = word.split(/\s+/).filter(Boolean);
+        for (const p of parts) {
+          if (!seenWords.has(p) && masterWords.length < 10) {
+            seenWords.add(p);
+            masterWords.push(p);
+          }
+        }
+      }
+    }
+
+    const motorPorts: MotorPortState[] = [];
+    for (let i = 0; i < this.motorPortIds.length; i++) {
+      const mid = this.motorPortIds[i];
+      motorPorts.push({
+        index: i,
+        terminalId: mid,
+        word: unpackWordGroup(this.termArrLo[mid], this.termArrHi[mid], this.termArrLen[mid]),
+        charge: Math.min(100, Math.round((this.termFireCharge[mid] / MOTOR_FIRE_THRESHOLD) * 100)),
+        firedThisTick: (this.motorFiredMask & (1 << i)) !== 0,
+        lastFireTick: this.termFiredTick[mid],
+        surpriseBits: this.termSurpriseBits[mid],
+      });
+    }
+
+    return {
+      tick: this.tick,
+      layers,
+      motorPorts,
+      firedMask: this.motorFiredMask,
+      totalMotorFires: this.totalMotorFires,
+      masterWordGroup: masterWords.length > 0 ? masterWords.join(' ') : this.lastMotorWord || 'A',
+      coherence: cohN > 0 ? cohSum / cohN : 0,
+    };
+  }
+
   getStats(): NetworkStats {
-    const brainBytesAllocated = this.maxNodes * (52 + 42);
-    const brainBytesUsed = this.termCount * 52 + this.branchCount * 42;
+    const brainBytesAllocated = this.maxNodes * (58 + 42);
+    const brainBytesUsed = this.termCount * 58 + this.branchCount * 42;
 
     const depthProfile: DepthProfileBin[] = [];
     for (let z = 0; z < 16; z++) {
@@ -1234,6 +1400,8 @@ export class WaveSoANetwork {
       brainBytesUsed,
       avgSurprise: this.lastAvgSurprise,
       motorWord: this.lastMotorWord,
+      motorFiredMask: this.motorFiredMask,
+      totalMotorFires: this.totalMotorFires,
       deepestWord: this.lastDeepestWord,
       depthProfile,
     };

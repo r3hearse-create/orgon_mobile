@@ -396,3 +396,29 @@ test('All pipeline words anchor relative to A and elastic fill is strictly A.n (
     }
   }
 });
+
+test('Defaults (snapRadius 0.048, growthPerTick 7), Motor Fire vs Content separation, and Unified Multi-Layer Internal World Bit-Board', () => {
+  const net = new WaveSoANetwork({ maxNodes: 8192, seed: 303 });
+  assert.equal(net.snapRadius, 0.048);
+  assert.equal(net.growthPerTick, 7);
+
+  let stats = net.getStats();
+  for (let i = 0; i < 25; i++) {
+    stats = net.step('ABC CBA');
+  }
+  assert.ok(stats.totalMotorFires >= 1, `Expected accumulated signal fire to trigger motor ports (got ${stats.totalMotorFires})`);
+
+  const snap = net.getInternalWorldSnapshot();
+  assert.equal(snap.layers.length, 16);
+  assert.equal(snap.motorPorts.length, 8);
+  assert.ok(snap.masterWordGroup.length > 0);
+
+  const board = new BitBoardEngine(256, 256, 8, 8);
+  const maj = board.synthesizeInternalWorld(snap.layers, 'weighted_maj', 0);
+  const shl = board.synthesizeInternalWorld(snap.layers, 'shells', 0);
+  const xorM = board.synthesizeInternalWorld(snap.layers, 'xor', 0);
+  assert.ok(maj.activeLayers >= 2, `Expected multi-layer internal world fusion (got ${maj.activeLayers} layers)`);
+  assert.ok(maj.density > 0.05 && maj.density < 0.95, `Expected crisp resonance pattern (density=${maj.density})`);
+  assert.ok(shl.density > 0.05 && shl.density < 0.95);
+  assert.ok(xorM.density > 0.05 && xorM.density < 0.95);
+});
