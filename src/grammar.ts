@@ -1,0 +1,733 @@
+// Positional Base-8 Wave Grammar (Full A..Z Multi-Place Octal), Zero-GC 64-Bit Packed Word-Groups,
+// 4-Bit Chiral Operators, Pure INHIBIT Gate Physics & Circular Layered Octal Barcode Encoder
+
+export const OP_APP = 0; // Append next variable (small solid hovering dot)
+export const OP_DUP = 1; // Duplicate edge char (parallel line with center T-stem)
+export const OP_NEW = 2; // Add new seed word A (small attached tick)
+export const OP_ROT = 3; // Rotate left/right or mirror both (open hollow dot)
+
+export const DIR_NONE = 0;
+export const DIR_L = 1;
+export const DIR_R = 2;
+export const DIR_B = 3;
+
+export type OpCode = 0 | 1 | 2 | 3;
+export type OpDir = 1 | 2 | 3;
+
+export interface Operator {
+  op: OpCode;
+  dir: OpDir;
+}
+
+export interface PackedGenome {
+  lo: number; // ops 0..7 (8 nibbles = 32 bits)
+  hi: number; // ops 8..15 (8 nibbles = 32 bits)
+  len: number; // 0..16
+}
+
+/**
+ * Zero-allocation 64-bit packed word-group supporting FULL A..Z (positional base-8: 0o00..0o31):
+ * - 5 bits per symbol -> 6 symbols in lo (30 bits) + 6 symbols in hi (30 bits) = 12 symbols in 64 bits!
+ * - 0..25 = letters A..Z (base-8 places: ones = v & 7, eights = v >> 3)
+ * - 26    = word separator space (' ')
+ */
+export interface PackedWordGroup {
+  lo: number; // symbols 0..5 (6 x 5 bits = 30 bits)
+  hi: number; // symbols 6..11 (6 x 5 bits = 30 bits)
+  len: number; // 1..12
+}
+
+export const SYM_SPACE = 26;
+export const MAX_PACKED_SYMS = 12;
+
+export interface ElasticFill {
+  label: string;
+  letter: string;
+  val: number; // 0..25 (full A..Z)
+  oct: number; // low octal digit 0..7
+  place8: number; // high octal place 0..3
+  n: number;
+}
+
+export interface OctalRegister {
+  raw: string;
+  idx: number;
+  octWord: string; // multi-place base-8 signature
+  domVal: number; // 0..25 (full A..Z)
+  domOct: number; // 0..7 low place
+  place8: number; // 0..3 high base-8 place (A-H=0, I-P=1, Q-X=2, Y-Z=3)
+  baseFreq: number;
+  chirp: number;
+  duty: number;
+  cx: number;
+  cy: number;
+  u: number;
+  v: number;
+  phase: number;
+  dominance: number;
+  counts: number[]; // 8 low-place harmonic bins
+}
+
+export interface CompiledWave {
+  raw: string;
+  regs: OctalRegister[];
+  elastic: ElasticFill | null;
+}
+
+export interface OctalBarcodeData {
+  word: string;
+  digits: number[]; // positional base-8 digits (0..7), inner ring -> outer ring (up to 10 rings = 30 bits!)
+  octalString: string; // e.g. "0o012·031"
+  wordBoundaries: number[]; // ring indices separating distinct words
+}
+
+export const OP_NAMES: readonly string[] = ['APP', 'DUP', 'NEW', 'ROT'];
+export const DIR_NAMES: readonly string[] = ['-', 'L', 'R', 'B'];
+
+const MAX_WORDS = 4;
+const MAX_WORD_LEN = 12;
+
+/**
+ * Advance to next letter across the FULL A..Z alphabet (multi-place base-8: A..H -> I..P -> Q..X -> Y..Z -> A).
+ */
+export function nextBase8Letter(ch: string): string {
+  const code = (ch.charCodeAt(0) - 65 + 1) % 26;
+  return String.fromCharCode(65 + code);
+}
+
+/**
+ * SWAR 32-bit population count.
+ */
+export function popcount32(x: number): number {
+  let v = x >>> 0;
+  v = v - ((v >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+/**
+ * Pure Option B Universal Gate: INHIBIT(A, B) = A & (~B) (Material Nonimplication).
+ */
+export function inhibit32(arrivingMask: number, predictionMask: number): number {
+  return (arrivingMask & ~predictionMask) >>> 0;
+}
+
+/**
+ * Pack up to 16 operators (4 bits each: [op:2][dir:2]) into two uint32 words (8 bytes).
+ */
+export function packGenome(ops: readonly Operator[]): PackedGenome {
+  const len = Math.min(16, ops.length);
+  let lo = 0;
+  let hi = 0;
+  for (let i = 0; i < len; i++) {
+    const nib = ((ops[i].op & 3) << 2) | (ops[i].dir & 3);
+    if (i < 8) {
+      lo = (lo | (nib << (i * 4))) >>> 0;
+    } else {
+      hi = (hi | (nib << ((i - 8) * 4))) >>> 0;
+    }
+  }
+  return { lo, hi, len };
+}
+
+export function unpackGenome(lo: number, hi: number, len: number): Operator[] {
+  const count = Math.max(0, Math.min(16, len));
+  const out: Operator[] = [];
+  for (let i = 0; i < count; i++) {
+    const nib = i < 8 ? (lo >>> (i * 4)) & 0xf : (hi >>> ((i - 8) * 4)) & 0xf;
+    const op = ((nib >>> 2) & 3) as OpCode;
+    const rawDir = nib & 3;
+    const dir = (rawDir === 0 ? DIR_R : rawDir) as OpDir;
+    out.push({ op, dir });
+  }
+  return out;
+}
+
+export function genomeToHex(lo: number, hi: number, len: number): string {
+  const ops = unpackGenome(lo, hi, len);
+  if (ops.length === 0) return '0x00';
+  const bytes: string[] = [];
+  for (let i = 0; i < ops.length; i += 2) {
+    const n0 = ((ops[i].op & 3) << 2) | (ops[i].dir & 3);
+    const n1 = i + 1 < ops.length ? ((ops[i + 1].op & 3) << 2) | (ops[i + 1].dir & 3) : 0;
+    bytes.push((((n0 << 4) | n1) & 0xff).toString(16).toUpperCase().padStart(2, '0'));
+  }
+  return '0x' + bytes.join(' ');
+}
+
+// --- Zero-Allocation Packed 64-Bit Full A..Z Word-Group Codec (5 bits/sym, 12 syms) ---
+
+const _symBuf = new Uint8Array(16);
+
+export function packWordGroup(raw: string): PackedWordGroup {
+  const { words } = splitTokenAndElastic(raw);
+  const active = words.length > 0 ? words : ['A'];
+  let n = 0;
+  for (let w = 0; w < active.length && n < MAX_PACKED_SYMS; w++) {
+    if (w > 0 && n < MAX_PACKED_SYMS - 1) {
+      _symBuf[n++] = SYM_SPACE;
+    }
+    const word = active[w];
+    for (let i = 0; i < word.length && n < MAX_PACKED_SYMS; i++) {
+      const code = word.charCodeAt(i) - 65;
+      _symBuf[n++] = code >= 0 && code < 26 ? code : 0;
+    }
+  }
+  if (n === 0) {
+    _symBuf[0] = 0;
+    n = 1;
+  }
+  let lo = 0;
+  let hi = 0;
+  for (let i = 0; i < n; i++) {
+    const sym = _symBuf[i] & 0x1f;
+    if (i < 6) lo = (lo | (sym << (i * 5))) >>> 0;
+    else hi = (hi | (sym << ((i - 6) * 5))) >>> 0;
+  }
+  return { lo, hi, len: n };
+}
+
+export function unpackWordGroup(lo: number, hi: number, len: number): string {
+  const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    const sym = i < 6 ? (lo >>> (i * 5)) & 0x1f : (hi >>> ((i - 6) * 5)) & 0x1f;
+    if (sym === SYM_SPACE) {
+      if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+    } else if (sym < 26) {
+      out += String.fromCharCode(65 + sym);
+    }
+  }
+  return out.trim() || 'A';
+}
+
+/**
+ * Convert any full A..Z word-group into positional Base-8 (octal) digits for Circular Layered Barcodes.
+ * - Letters A..H (0..7) contribute 1 octal place (0..7).
+ * - Letters I..Z (8..25) contribute 2 positional base-8 places: [low (ones), high (eights)] (e.g., I = 10_8, Z = 31_8).
+ * Returns up to 10 concentric octal rings (30 bits = over 1 billion unique states in one tiny circular barcode!).
+ */
+export function wordGroupToOctalBarcode(rawWord: string): OctalBarcodeData {
+  const { words } = splitTokenAndElastic(rawWord);
+  const active = words.length > 0 ? words : ['A'];
+  const digits: number[] = [];
+  const wordBoundaries: number[] = [];
+  const octalParts: string[] = [];
+
+  for (let wIdx = 0; wIdx < active.length; wIdx++) {
+    const w = active[wIdx];
+    if (wIdx > 0 && digits.length < 10) {
+      wordBoundaries.push(digits.length);
+    }
+    let part = '';
+    for (let i = 0; i < w.length; i++) {
+      const val = Math.max(0, Math.min(25, w.charCodeAt(i) - 65));
+      const ones = val & 7;
+      const eights = val >>> 3;
+      if (eights > 0) {
+        part += `${eights}${ones}`;
+        if (digits.length < 10) digits.push(eights);
+        if (digits.length < 10) digits.push(ones);
+      } else {
+        part += `${ones}`;
+        if (digits.length < 10) digits.push(ones);
+      }
+    }
+    octalParts.push(part || '0');
+  }
+
+  if (digits.length === 0) digits.push(0);
+
+  return {
+    word: active.join(' '),
+    digits,
+    octalString: `0o${octalParts.join('·')}`,
+    wordBoundaries,
+  };
+}
+
+/**
+ * Evaluate a 64-bit packed chiral genome directly on a 64-bit packed full A..Z word-group (ZERO GC!).
+ * Computes exact multi-place base-8 structural mask (including both ones place A..H and eights place I..Z!).
+ */
+export function evaluatePackedWordGroup(
+  seedLo: number,
+  seedHi: number,
+  seedLen: number,
+  genLo: number,
+  genHi: number,
+  genLen: number,
+  maxLen: number,
+  outResult: { lo: number; hi: number; len: number; mask: number; slope: number; halted: boolean },
+): void {
+  const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
+  let n = Math.max(1, Math.min(cap, seedLen));
+  for (let i = 0; i < n; i++) {
+    _symBuf[i] = i < 6 ? (seedLo >>> (i * 5)) & 0x1f : (seedHi >>> ((i - 6) * 5)) & 0x1f;
+  }
+
+  let halted = false;
+  const opCount = Math.max(0, Math.min(16, genLen));
+
+  for (let oi = 0; oi < opCount; oi++) {
+    const nib = oi < 8 ? (genLo >>> (oi * 4)) & 0xf : (genHi >>> ((oi - 8) * 4)) & 0xf;
+    const op = (nib >>> 2) & 3;
+    const dir = (nib & 3) || DIR_R;
+
+    let wStart = 0;
+    let wEnd = n - 1;
+    if (dir === DIR_L) {
+      for (let k = 0; k < n; k++) {
+        if (_symBuf[k] === SYM_SPACE) {
+          wEnd = k - 1;
+          break;
+        }
+      }
+    } else {
+      for (let k = n - 1; k >= 0; k--) {
+        if (_symBuf[k] === SYM_SPACE) {
+          wStart = k + 1;
+          break;
+        }
+      }
+    }
+    if (wStart > wEnd) {
+      wStart = 0;
+      wEnd = n - 1;
+    }
+
+    if (op === OP_APP) {
+      if ((dir === DIR_L || dir === DIR_B) && n < cap) {
+        const nextSym = (_symBuf[wStart] + 1) % 26;
+        for (let k = n; k > wStart; k--) _symBuf[k] = _symBuf[k - 1];
+        _symBuf[wStart] = nextSym;
+        n++;
+        wEnd++;
+      }
+      if ((dir === DIR_R || dir === DIR_B) && n < cap) {
+        const nextSym = (_symBuf[wEnd] + 1) % 26;
+        for (let k = n; k > wEnd + 1; k--) _symBuf[k] = _symBuf[k - 1];
+        _symBuf[wEnd + 1] = nextSym;
+        n++;
+      }
+    } else if (op === OP_DUP) {
+      if ((dir === DIR_L || dir === DIR_B) && n < cap) {
+        const dup = _symBuf[wStart];
+        for (let k = n; k > wStart; k--) _symBuf[k] = _symBuf[k - 1];
+        _symBuf[wStart] = dup;
+        n++;
+        wEnd++;
+      }
+      if ((dir === DIR_R || dir === DIR_B) && n < cap) {
+        const dup = _symBuf[wEnd];
+        for (let k = n; k > wEnd + 1; k--) _symBuf[k] = _symBuf[k - 1];
+        _symBuf[wEnd + 1] = dup;
+        n++;
+      }
+    } else if (op === OP_NEW) {
+      if ((dir === DIR_L || dir === DIR_B) && n + 2 <= cap) {
+        for (let k = n + 1; k >= 2; k--) _symBuf[k] = _symBuf[k - 2];
+        _symBuf[0] = 0; // 'A'
+        _symBuf[1] = SYM_SPACE;
+        n += 2;
+      }
+      if ((dir === DIR_R || dir === DIR_B) && n + 2 <= cap) {
+        _symBuf[n] = SYM_SPACE;
+        _symBuf[n + 1] = 0; // 'A'
+        n += 2;
+      }
+    } else if (op === OP_ROT) {
+      const wLen = wEnd - wStart + 1;
+      if (wLen > 1) {
+        if (dir === DIR_L) {
+          const first = _symBuf[wStart];
+          for (let k = wStart; k < wEnd; k++) _symBuf[k] = _symBuf[k + 1];
+          _symBuf[wEnd] = first;
+        } else if (dir === DIR_R) {
+          const last = _symBuf[wEnd];
+          for (let k = wEnd; k > wStart; k--) _symBuf[k] = _symBuf[k - 1];
+          _symBuf[wStart] = last;
+        } else {
+          let l = wStart;
+          let r = wEnd;
+          while (l < r) {
+            const tmp = _symBuf[l];
+            _symBuf[l] = _symBuf[r];
+            _symBuf[r] = tmp;
+            l++;
+            r--;
+          }
+        }
+      }
+    }
+
+    if (n >= cap) {
+      halted = true;
+      break;
+    }
+
+    if (n >= 3) {
+      let symMatch = true;
+      for (let k = 0; k < (n >> 1); k++) {
+        if (_symBuf[k] !== _symBuf[n - 1 - k]) {
+          symMatch = false;
+          break;
+        }
+      }
+      if (symMatch) {
+        halted = true;
+        break;
+      }
+    }
+  }
+
+  // Repack 5-bit symbols into 64 bits and build 32-bit multi-place base-8 structural mask:
+  // Bits 0..15:  2-bit thermometer count per base-8 ones-place digit (0..7)
+  // Bits 16..21: 6-bit thermometer polarity/chirp (-3..+3)
+  // Bits 22..25: 4-bit thermometer high base-8 place presence (place8 = 0,1,2,3 -> A-H, I-P, Q-X, Y-Z!)
+  // Bits 26..28: 3-bit thermometer word count (1..3+)
+  // Bits 29..31: 3-bit head/tail phase orientation
+  let lo = 0;
+  let hi = 0;
+  let bandLow = 0;
+  let bandHigh = 0;
+  let placeMask = 0;
+  let slope = 0;
+  let wordCount = 1;
+  let prevSym = -1;
+  let firstHead = 0;
+  let lastTail = 0;
+  let seenHead = false;
+
+  for (let i = 0; i < n; i++) {
+    const s = _symBuf[i] & 0x1f;
+    if (i < 6) lo = (lo | (s << (i * 5))) >>> 0;
+    else hi = (hi | (s << ((i - 6) * 5))) >>> 0;
+
+    if (s === SYM_SPACE) {
+      wordCount++;
+      prevSym = -1;
+    } else if (s < 26) {
+      const ones = s & 7;
+      const eights = (s >>> 3) & 3;
+      placeMask |= 1 << eights;
+
+      if (!seenHead) {
+        firstHead = s;
+        seenHead = true;
+      }
+      lastTail = s;
+
+      const bit = 1 << ones;
+      if (bandLow & bit) bandHigh |= bit;
+      else bandLow |= bit;
+
+      if (prevSym >= 0) {
+        if (s > prevSym) slope++;
+        else if (s < prevSym) slope--;
+      }
+      prevSym = s;
+    }
+  }
+
+  let mask = 0;
+  for (let b = 0; b < 8; b++) {
+    const bit = 1 << b;
+    const code = bandHigh & bit ? 3 : bandLow & bit ? 1 : 0;
+    mask |= code << (b * 2);
+  }
+  const slopeClamped = Math.max(0, Math.min(6, slope + 3));
+  mask |= (slopeClamped === 0 ? 0 : (1 << slopeClamped) - 1) << 16;
+  mask |= (placeMask & 0xf) << 22;
+  const wc = Math.max(1, Math.min(3, wordCount));
+  mask |= ((1 << wc) - 1) << 26;
+  const phaseBits =
+    ((firstHead > lastTail ? 1 : 0) << 0) | ((firstHead & 1) << 1) | ((lastTail & 1) << 2);
+  mask |= (phaseBits & 7) << 29;
+
+  outResult.lo = lo >>> 0;
+  outResult.hi = hi >>> 0;
+  outResult.len = n;
+  outResult.mask = mask >>> 0;
+  outResult.slope = slope;
+  outResult.halted = halted;
+}
+
+/**
+ * Derive a live propagating word-group (preserving multi-place base-8 A..Z!) from an INHIBIT surprise bitmask.
+ */
+export function surpriseMaskToPackedWord(surpriseMask: number): PackedWordGroup {
+  const highPlace =
+    surpriseMask & (1 << 25)
+      ? 3
+      : surpriseMask & (1 << 24)
+        ? 2
+        : surpriseMask & (1 << 23)
+          ? 1
+          : 0;
+
+  let n = 0;
+  for (let b = 0; b < 8 && n < 6; b++) {
+    const code = (surpriseMask >>> (b * 2)) & 3;
+    if (code >= 1) {
+      const sym = Math.min(25, (highPlace << 3) | b);
+      _symBuf[n++] = sym;
+      if (code === 3 && n < 6) {
+        _symBuf[n++] = sym;
+      }
+    }
+  }
+  if (n === 0) {
+    return { lo: 0, hi: 0, len: 1 };
+  }
+  const slopeSurprise = popcount32((surpriseMask >>> 16) & 0x3f);
+  if (slopeSurprise >= 3 && n > 1) {
+    for (let l = 0, r = n - 1; l < r; l++, r--) {
+      const t = _symBuf[l];
+      _symBuf[l] = _symBuf[r];
+      _symBuf[r] = t;
+    }
+  }
+  let lo = 0;
+  for (let i = 0; i < n; i++) {
+    lo = (lo | ((_symBuf[i] & 0x1f) << (i * 5))) >>> 0;
+  }
+  return { lo, hi: 0, len: n };
+}
+
+/**
+ * String-based chiral operator application across full A..Z.
+ */
+export function applyOperator(words: readonly string[], operator: Operator): string[] {
+  const out = words.length > 0 ? words.slice() : ['A'];
+  const { op, dir } = operator;
+  const activeIdx = dir === DIR_L ? 0 : out.length - 1;
+  let w = out[activeIdx];
+
+  if (op === OP_APP) {
+    if (dir === DIR_L) w = nextBase8Letter(w[0]) + w;
+    else if (dir === DIR_R) w = w + nextBase8Letter(w[w.length - 1]);
+    else w = nextBase8Letter(w[0]) + w + nextBase8Letter(w[w.length - 1]);
+    if (w.length > MAX_WORD_LEN) w = w.slice(0, MAX_WORD_LEN);
+    out[activeIdx] = w;
+  } else if (op === OP_DUP) {
+    if (dir === DIR_L) w = w[0] + w;
+    else if (dir === DIR_R) w = w + w[w.length - 1];
+    else w = w[0] + w + w[w.length - 1];
+    if (w.length > MAX_WORD_LEN) w = w.slice(0, MAX_WORD_LEN);
+    out[activeIdx] = w;
+  } else if (op === OP_NEW) {
+    if (dir === DIR_L && out.length < MAX_WORDS) out.unshift('A');
+    else if (dir === DIR_R && out.length < MAX_WORDS) out.push('A');
+    else if (dir === DIR_B) {
+      if (out.length < MAX_WORDS) out.unshift('A');
+      if (out.length < MAX_WORDS) out.push('A');
+    }
+  } else if (op === OP_ROT) {
+    if (w.length > 1) {
+      if (dir === DIR_L) w = w.slice(1) + w[0];
+      else if (dir === DIR_R) w = w[w.length - 1] + w.slice(0, -1);
+      else w = w.split('').reverse().join('');
+      out[activeIdx] = w;
+    }
+  }
+
+  return out;
+}
+
+export function evaluateGenome(
+  lo: number,
+  hi: number,
+  len: number,
+  seedToken = 'A',
+): { token: string; trace: Array<{ op: Operator; result: string }> } {
+  const { words: initWords, elastic } = splitTokenAndElastic(seedToken);
+  let words = initWords.length > 0 ? initWords : ['A'];
+  const ops = unpackGenome(lo, hi, len);
+  const trace: Array<{ op: Operator; result: string }> = [];
+
+  for (let i = 0; i < ops.length; i++) {
+    words = applyOperator(words, ops[i]);
+    const joined = elastic ? `${words.join(' ')} ${elastic.label}` : words.join(' ');
+    trace.push({ op: ops[i], result: joined });
+  }
+
+  const finalToken = elastic ? `${words.join(' ')} ${elastic.label}` : words.join(' ');
+  return { token: finalToken, trace };
+}
+
+/**
+ * Parse full A..Z word-groups and elastic fill tokens (e.g. "IJK XYZ A.3") without clamping to A..H!
+ */
+export function splitTokenAndElastic(raw: string): { words: string[]; elastic: ElasticFill | null } {
+  const parts = raw.toUpperCase().trim().split(/\s+/).filter(Boolean);
+  const words: string[] = [];
+  let elastic: ElasticFill | null = null;
+
+  for (const part of parts) {
+    const standalone = part.match(/^([A-Z])\.(\d+)$/);
+    if (standalone) {
+      const val = standalone[1].charCodeAt(0) - 65;
+      const n = Math.max(1, parseInt(standalone[2], 10));
+      elastic = {
+        label: `${standalone[1]}.${n}`,
+        letter: standalone[1],
+        val,
+        oct: val & 7,
+        place8: val >>> 3,
+        n,
+      };
+      continue;
+    }
+
+    let cleaned = '';
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      if (ch >= 'A' && ch <= 'Z') {
+        if (i + 1 < part.length && part[i + 1] === '.') {
+          let j = i + 2;
+          while (j < part.length && part[j] >= '0' && part[j] <= '9') j++;
+          if (j > i + 2) {
+            const val = ch.charCodeAt(0) - 65;
+            const n = Math.max(1, parseInt(part.slice(i + 2, j), 10));
+            elastic = {
+              label: `${ch}.${n}`,
+              letter: ch,
+              val,
+              oct: val & 7,
+              place8: val >>> 3,
+              n,
+            };
+            i = j - 1;
+            continue;
+          }
+        }
+        cleaned += ch;
+      }
+    }
+    if (cleaned.length > 0) {
+      words.push(cleaned.slice(0, MAX_WORD_LEN));
+    }
+  }
+
+  return { words: words.slice(0, MAX_WORDS), elastic };
+}
+
+export function swapWordPhase(raw: string): string {
+  const { words, elastic } = splitTokenAndElastic(raw);
+  if (words.length === 0) return 'A';
+  const next = words.slice();
+  if (next.length >= 2) {
+    const first = next.shift()!;
+    next.push(first);
+  } else {
+    next[0] = next[0].split('').reverse().join('');
+  }
+  return elastic ? `${next.join(' ')} ${elastic.label}` : next.join(' ');
+}
+
+export function flipTokenPolarity(raw: string): string {
+  const { words, elastic } = splitTokenAndElastic(raw);
+  if (words.length === 0) return 'A';
+  const flipped = words.map((w) => w.split('').reverse().join(''));
+  return elastic ? `${flipped.join(' ')} ${elastic.label}` : flipped.join(' ');
+}
+
+/**
+ * Compile full A..Z positional base-8 words into Bit-Board registers.
+ * High base-8 places (I..P = 1, Q..X = 2, Y..Z = 3) scale frequency into higher harmonic octaves!
+ */
+export function compileWaveString(raw: string, boardWidth = 256, boardHeight = 256): CompiledWave {
+  const { words: parsedWords, elastic } = splitTokenAndElastic(raw);
+  const words = parsedWords.length > 0 ? parsedWords : ['A'];
+  const totalWords = words.length;
+
+  const regs: OctalRegister[] = words.map((word, idx) => {
+    const counts = [0, 0, 0, 0, 0, 0, 0, 0];
+    let sumVal = 0;
+    let dir = 0;
+    let maxValCount = 0;
+    let domVal = 0;
+    const valCounts = new Uint8Array(26);
+
+    for (let k = 0; k < word.length; k++) {
+      const val = Math.max(0, Math.min(25, word.charCodeAt(k) - 65));
+      counts[val & 7]++;
+      valCounts[val]++;
+      if (valCounts[val] > maxValCount) {
+        maxValCount = valCounts[val];
+        domVal = val;
+      }
+      sumVal += val;
+      if (k > 0) {
+        const prev = Math.max(0, Math.min(25, word.charCodeAt(k - 1) - 65));
+        if (val > prev) dir += 1;
+        else if (val < prev) dir -= 1;
+      }
+    }
+
+    const domOct = domVal & 7;
+    const place8 = domVal >>> 3;
+    const dominance = maxValCount / word.length;
+    const slack = (8 - (word.length % 8)) % 8;
+    const elasticMod = elastic ? (elastic.val + 1) * elastic.n : 0;
+
+    // Positional base-8 places shift frequency smoothly across harmonic octaves
+    const meanVal = Math.round((sumVal * 4) / word.length);
+    const baseFreq =
+      16 +
+      (meanVal >> 1) +
+      place8 * 10 +
+      word.length * 2 +
+      (elastic ? slack + (elastic.n & 7) : 0);
+    const chirp = Math.max(-3, Math.min(3, dir));
+    const duty = Math.max(
+      44,
+      Math.min(212, Math.round(92 + dominance * 100 + (elastic ? ((elasticMod & 15) - 7) * 2 : 0))),
+    );
+
+    const angle = totalWords === 1 ? 0 : (idx * 2 * Math.PI) / totalWords + idx * 0.27;
+    const radiusOffset =
+      totalWords === 1 ? 0 : Math.round(Math.min(boardWidth, boardHeight) * 0.12) + idx * 6;
+    const cx = Math.round(boardWidth / 2 + Math.cos(angle) * radiusOffset);
+    const cy = Math.round(boardHeight / 2 + Math.sin(angle) * radiusOffset);
+
+    const u = Math.round(Math.cos(angle + 0.35) * baseFreq);
+    const v = Math.round(Math.sin(angle + 0.35) * baseFreq);
+    const phase = (idx * 53 + domVal * 13 + (elastic ? elastic.val * 7 : 0)) & 255;
+
+    const octWord = wordGroupToOctalBarcode(word).octalString;
+
+    return {
+      raw: word,
+      idx,
+      octWord,
+      domVal,
+      domOct,
+      place8,
+      baseFreq,
+      chirp,
+      duty,
+      cx,
+      cy,
+      u,
+      v,
+      phase,
+      dominance,
+      counts,
+    };
+  });
+
+  return { raw: raw.trim() || 'A', regs, elastic };
+}
+
+export function tokenSignature(raw: string): number {
+  const packed = packWordGroup(raw);
+  const res = { lo: 0, hi: 0, len: 0, mask: 0, slope: 0, halted: false };
+  evaluatePackedWordGroup(packed.lo, packed.hi, packed.len, 0, 0, 0, MAX_PACKED_SYMS, res);
+  return res.mask >>> 0;
+}
+
+export function signatureDistance(sigA: number, sigB: number): number {
+  return popcount32((sigA ^ sigB) >>> 0);
+}

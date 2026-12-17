@@ -1,0 +1,15 @@
+{
+  "name": "wave-cpu",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "1-Bit / 3-Bit Octal RGB Wave CPU & 3-Layer Shadow-Receipt Vector-Line AI Sandbox",
+  "scripts": {
+    "test": "node --test tests/engine.test.ts",
+    "build": "node scripts/bundle.mjs",
+    "typecheck": "npx tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}
