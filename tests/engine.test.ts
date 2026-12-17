@@ -12,6 +12,7 @@ import {
   OP_ROT,
   applyOperator,
   compileWaveString,
+  computeRelativeSurprise,
   evaluatePackedWordGroup,
   flipTokenPolarity,
   inhibit32,
@@ -19,12 +20,16 @@ import {
   packWordGroup,
   popcount32,
   swapWordPhase,
+  synthesizeDirectedOperator,
   unpackGenome,
   unpackWordGroup,
   type Operator,
 } from '../src/grammar.ts';
 import {
+  CONSOLIDATION_THRESHOLD,
+  DEFAULT_SNAP_RADIUS,
   FLAG_PERMANENT,
+  OCTAVE,
   ROLE_INPUT_PORT,
   ROLE_MOTOR_PORT,
   WaveSoANetwork,
@@ -241,7 +246,6 @@ test('True 1-step temporal prediction (t -> t+1) reduces surprise on alternating
     portCount: 16,
     activeBudget: 1200,
     growthPerTick: 4,
-    pruneThreshold: 36,
     seed: 101,
   });
 
@@ -323,7 +327,6 @@ test('Permanent long-term operator consolidation locks proven genomes against la
     portCount: 8,
     activeBudget: 1200,
     growthPerTick: 4,
-    pruneThreshold: 40,
     seed: 99,
   });
 
@@ -397,9 +400,9 @@ test('All pipeline words anchor relative to A and elastic fill is strictly A.n (
   }
 });
 
-test('Defaults (snapRadius 0.048, growthPerTick 7), Motor Fire vs Content separation, and Unified Multi-Layer Internal World Bit-Board', () => {
+test('Defaults (Base-8 snapRadius 3/64, growthPerTick 7), Motor Fire vs Content separation, and Unified Multi-Layer Internal World Bit-Board', () => {
   const net = new WaveSoANetwork({ maxNodes: 8192, seed: 303 });
-  assert.equal(net.snapRadius, 0.048);
+  assert.equal(net.snapRadius, DEFAULT_SNAP_RADIUS);
   assert.equal(net.growthPerTick, 7);
 
   let stats = net.getStats();
@@ -408,9 +411,11 @@ test('Defaults (snapRadius 0.048, growthPerTick 7), Motor Fire vs Content separa
   }
   assert.ok(stats.totalMotorFires >= 1, `Expected accumulated signal fire to trigger motor ports (got ${stats.totalMotorFires})`);
 
-  const snap = net.getInternalWorldSnapshot();
+  const snap = net.getInternalWorldSnapshot(49);
   assert.equal(snap.layers.length, 16);
   assert.equal(snap.motorPorts.length, 8);
+  assert.ok(snap.terminals.length >= 16 && snap.terminals.length <= 49, `Expected individual terminals (got ${snap.terminals.length})`);
+  assert.equal(new Set(snap.terminals.map((t) => t.id)).size, snap.terminals.length, 'Every terminal barcode circle must have a unique terminal ID');
   assert.ok(snap.masterWordGroup.length > 0);
 
   const board = new BitBoardEngine(256, 256, 8, 8);
@@ -421,4 +426,153 @@ test('Defaults (snapRadius 0.048, growthPerTick 7), Motor Fire vs Content separa
   assert.ok(maj.density > 0.05 && maj.density < 0.95, `Expected crisp resonance pattern (density=${maj.density})`);
   assert.ok(shl.density > 0.05 && shl.density < 0.95);
   assert.ok(xorM.density > 0.05 && xorM.density < 0.95);
+});
+
+test('Axiom 5 & 6: Dimensionless Relative Surprise rho_s and Deterministic Ratio-Directed Chiral Synthesis', () => {
+  const evalMask = (s: string) => {
+    const p = packWordGroup(s);
+    const out = { lo: 0, hi: 0, len: 1, mask: 0, slope: 0, halted: false };
+    evaluatePackedWordGroup(p.lo, p.hi, p.len, 0, 0, 0, 12, out);
+    return { ...p, mask: out.mask };
+  };
+
+  const wABC = evalMask('ABC');
+  const wCBA = evalMask('CBA');
+  const wAB = evalMask('AB');
+  const wABCD = evalMask('ABCD');
+  const wAABB = evalMask('AABB');
+  const wABCA = evalMask('ABC A');
+
+  // Relative surprise ratio is 0 on exact match and strictly in (0, 1] on mismatch
+  const selfSurp = computeRelativeSurprise(wABC.mask, wABC.mask);
+  assert.equal(selfSurp.ratio, 0);
+  const flipSurp = computeRelativeSurprise(wABC.mask, wCBA.mask);
+  assert.ok(flipSurp.ratio > 0 && flipSurp.ratio <= 1, `Expected dimensionless rho_s in (0, 1], got ${flipSurp.ratio}`);
+
+  // 1. ABC -> CBA (exact slope inversion) => ROT(B)
+  const eFlip = synthesizeDirectedOperator(
+    wABC.lo, wABC.hi, wABC.len,
+    wCBA.lo, wCBA.hi, wCBA.len,
+    flipSurp.excess, flipSurp.deficit,
+  );
+  assert.equal(eFlip.action, 'append');
+  assert.equal(eFlip.op?.op, OP_ROT);
+  assert.equal(eFlip.op?.dir, DIR_B);
+
+  // 2. AB -> ABCD (higher letter span) => APP(R)
+  const extSurp = computeRelativeSurprise(wAB.mask, wABCD.mask);
+  const eExt = synthesizeDirectedOperator(
+    wAB.lo, wAB.hi, wAB.len,
+    wABCD.lo, wABCD.hi, wABCD.len,
+    extSurp.excess, extSurp.deficit,
+  );
+  assert.equal(eExt.action, 'append');
+  assert.equal(eExt.op?.op, OP_APP);
+  assert.equal(eExt.op?.dir, DIR_R);
+
+  // 3. AB -> AABB (same letter span, higher proportional mass) => DUP
+  const dupSurp = computeRelativeSurprise(wAB.mask, wAABB.mask);
+  const eDup = synthesizeDirectedOperator(
+    wAB.lo, wAB.hi, wAB.len,
+    wAABB.lo, wAABB.hi, wAABB.len,
+    dupSurp.excess, dupSurp.deficit,
+  );
+  assert.equal(eDup.action, 'append');
+  assert.equal(eDup.op?.op, OP_DUP);
+
+  // 4. ABC -> ABC A (missing spectral mode) => NEW
+  const newSurp = computeRelativeSurprise(wABC.mask, wABCA.mask);
+  const eNew = synthesizeDirectedOperator(
+    wABC.lo, wABC.hi, wABC.len,
+    wABCA.lo, wABCA.hi, wABCA.len,
+    newSurp.excess, newSurp.deficit,
+  );
+  assert.equal(eNew.action, 'append');
+  assert.equal(eNew.op?.op, OP_NEW);
+});
+
+test('Axiom 8: Multi-Hop Eligibility Traces and Squared-Octave (8^2=64) Continual Learning Lock', () => {
+  assert.equal(CONSOLIDATION_THRESHOLD, OCTAVE * OCTAVE);
+
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 8,
+    activeBudget: 1600,
+    growthPerTick: 4,
+    seed: 208,
+  });
+
+  let maxEligSeen = 0;
+  let stats = net.getStats();
+  for (let i = 0; i < 120; i++) {
+    stats = net.step('ABC');
+    for (let b = 0; b < net.branchCount; b++) {
+      if (net.brEligibility[b] > maxEligSeen) maxEligSeen = net.brEligibility[b];
+    }
+    if (stats.permanentBranches >= 1 && maxEligSeen > 0) break;
+  }
+
+  assert.ok(maxEligSeen >= 1, `Expected multi-hop eligibility traces to activate (maxEligSeen=${maxEligSeen})`);
+  assert.ok(stats.permanentBranches >= 1, `Expected >=1 branch to consolidate at 8^2=64 (got ${stats.permanentBranches})`);
+
+  let permId = -1;
+  for (let b = 0; b < net.branchCount; b++) {
+    if (net.brFlags[b] & FLAG_PERMANENT) {
+      permId = b;
+      break;
+    }
+  }
+  assert.ok(permId >= 0);
+  const locked = {
+    lo: net.brGenomeLo[permId],
+    hi: net.brGenomeHi[permId],
+    len: net.brGenomeLen[permId],
+  };
+
+  // Shift to completely novel high-place stimulus (IJK XYZ) and verify continual learning preserves locked branch
+  const prevBranches = net.branchCount;
+  for (let i = 0; i < 50; i++) {
+    net.step('IJK XYZ');
+  }
+  assert.ok((net.brFlags[permId] & FLAG_PERMANENT) !== 0);
+  assert.equal(net.brGenomeLo[permId], locked.lo);
+  assert.equal(net.brGenomeHi[permId], locked.hi);
+  assert.equal(net.brGenomeLen[permId], locked.len);
+  assert.ok(net.branchCount > prevBranches, 'Network must continue sprouting adaptive branches for novel input');
+});
+
+test('Axiom 9: Closed-Loop 8x8 Bit-Board Spatial Error Steers Local Dendritic Sprouting', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1600,
+    growthPerTick: 12,
+    seed: 404,
+  });
+
+  // Synthetic 8x8 Bit-Board spatial error: left half hot (0.95), right half fully harmonized (0.0)
+  const chunkError = new Float32Array(64);
+  for (let cy = 0; cy < 8; cy++) {
+    for (let cx = 0; cx < 8; cx++) {
+      chunkError[cy * 8 + cx] = cx < 4 ? 0.95 : 0.0;
+    }
+  }
+
+  for (let t = 0; t < 40; t++) {
+    net.step('ABC CBA', chunkError);
+  }
+
+  let leftCryst = 0;
+  let rightCryst = 0;
+  for (let id = 16; id < net.termCount; id++) {
+    if (net.termX[id] < 0.5) leftCryst++;
+    else rightCryst++;
+  }
+
+  assert.ok(
+    leftCryst > rightCryst * 1.4,
+    `Expected high-error left hemisphere to sprout significantly more terminals than zero-error right (left=${leftCryst}, right=${rightCryst})`,
+  );
 });

@@ -1338,6 +1338,171 @@ function surpriseMaskToPackedWord(surpriseMask) {
         len: n
     };
 }
+function analyzeWordProfile(lo, hi, len) {
+    const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+    let wordCount = 1;
+    let letterCount = 0;
+    let uniqueMask = 0;
+    let maxSym = 0;
+    let minSym = 25;
+    let slope = 0;
+    let prevSym = -1;
+    for(let i = 0; i < n; i++){
+        const s = i < 6 ? lo >>> i * 5 & 0x1f : hi >>> (i - 6) * 5 & 0x1f;
+        if (s === SYM_SPACE) {
+            wordCount++;
+            prevSym = -1;
+        } else if (s < 26) {
+            letterCount++;
+            uniqueMask |= 1 << s;
+            if (s > maxSym) maxSym = s;
+            if (s < minSym) minSym = s;
+            if (prevSym >= 0) {
+                if (s > prevSym) slope++;
+                else if (s < prevSym) slope--;
+            }
+            prevSym = s;
+        }
+    }
+    if (letterCount === 0) {
+        return {
+            wordCount: 1,
+            letterCount: 1,
+            uniqueCount: 1,
+            maxSym: 0,
+            minSym: 0,
+            slope: 0,
+            dupRatio: 0
+        };
+    }
+    const uniqueCount = Math.max(1, popcount32(uniqueMask >>> 0));
+    return {
+        wordCount,
+        letterCount,
+        uniqueCount,
+        maxSym,
+        minSym,
+        slope,
+        dupRatio: (letterCount - uniqueCount) / letterCount
+    };
+}
+function computeRelativeSurprise(arrMask, predMask) {
+    const excess = inhibit32(arrMask, predMask);
+    const deficit = inhibit32(predMask, arrMask);
+    const diffBits = popcount32((excess | deficit) >>> 0);
+    const unionBits = Math.max(1, popcount32((arrMask | predMask) >>> 0));
+    return {
+        excess,
+        deficit,
+        diffBits,
+        unionBits,
+        ratio: diffBits / unionBits
+    };
+}
+function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLen, excess, deficit) {
+    const A = analyzeWordProfile(arrLo, arrHi, arrLen);
+    const P = analyzeWordProfile(predLo, predHi, predLen);
+    if (P.wordCount > A.wordCount) {
+        const lowDef = popcount32(deficit & 0x00ff);
+        const highDef = popcount32(deficit & 0xff00);
+        return {
+            action: 'append',
+            op: {
+                op: OP_NEW,
+                dir: lowDef > highDef ? DIR_L : DIR_R
+            }
+        };
+    }
+    if (A.slope * P.slope < 0 || P.slope < 0 && A.slope === 0 && A.letterCount > 1) {
+        return {
+            action: 'append',
+            op: {
+                op: OP_ROT,
+                dir: DIR_B
+            }
+        };
+    }
+    if (P.maxSym > A.maxSym) {
+        return {
+            action: 'append',
+            op: {
+                op: OP_APP,
+                dir: P.slope < 0 ? DIR_L : DIR_R
+            }
+        };
+    }
+    if (P.letterCount > A.letterCount) {
+        const dir = P.dupRatio >= 0.375 ? DIR_B : P.slope < 0 ? DIR_L : DIR_R;
+        return {
+            action: 'append',
+            op: {
+                op: OP_DUP,
+                dir
+            }
+        };
+    }
+    if (A.letterCount > P.letterCount) {
+        return {
+            action: 'trim'
+        };
+    }
+    const exLow = popcount32(excess & 0x00ff);
+    const defLow = popcount32(deficit & 0x00ff);
+    return {
+        action: 'append',
+        op: {
+            op: OP_ROT,
+            dir: exLow >= defLow ? DIR_L : DIR_R
+        }
+    };
+}
+function applyDirectedEditToGenome(lo, hi, len, edit, maxOps = 12) {
+    let nLo = lo >>> 0;
+    let nHi = hi >>> 0;
+    let nLen = Math.max(1, Math.min(maxOps, len));
+    if (edit.action === 'trim') {
+        if (nLen > 1) {
+            nLen--;
+            if (nLen < 8) nLo = (nLo & ~(0xf << nLen * 4)) >>> 0;
+            else nHi = (nHi & ~(0xf << (nLen - 8) * 4)) >>> 0;
+        }
+        return {
+            lo: nLo,
+            hi: nHi,
+            len: nLen
+        };
+    }
+    if (edit.action === 'append' && edit.op) {
+        const nib = (edit.op.op & 3) << 2 | edit.op.dir & 3;
+        if (nLen < maxOps) {
+            if (nLen < 8) nLo = (nLo & ~(0xf << nLen * 4) | nib << nLen * 4) >>> 0;
+            else nHi = (nHi & ~(0xf << (nLen - 8) * 4) | nib << (nLen - 8) * 4) >>> 0;
+            nLen++;
+        } else {
+            const idx = nLen - 1;
+            if (idx < 8) nLo = (nLo & ~(0xf << idx * 4) | nib << idx * 4) >>> 0;
+            else nHi = (nHi & ~(0xf << (idx - 8) * 4) | nib << (idx - 8) * 4) >>> 0;
+        }
+        return {
+            lo: nLo,
+            hi: nHi,
+            len: nLen
+        };
+    }
+    const idx = nLen - 1;
+    const oldNib = idx < 8 ? nLo >>> idx * 4 & 0xf : nHi >>> (idx - 8) * 4 & 0xf;
+    const op = oldNib >>> 2 & 3;
+    const oldDir = oldNib & 3 || DIR_R;
+    const nextDir = oldDir === DIR_L ? DIR_R : oldDir === DIR_R ? DIR_L : DIR_R;
+    const nib = op << 2 | nextDir;
+    if (idx < 8) nLo = (nLo & ~(0xf << idx * 4) | nib << idx * 4) >>> 0;
+    else nHi = (nHi & ~(0xf << (idx - 8) * 4) | nib << (idx - 8) * 4) >>> 0;
+    return {
+        lo: nLo,
+        hi: nHi,
+        len: nLen
+    };
+}
 function applyOperator(words, operator) {
     const out = words.length > 0 ? words.slice() : [
         'A'
@@ -1951,8 +2116,18 @@ const FLAG_ACTIVE = 2;
 const FLAG_WINNER = 4;
 const FLAG_FROZEN = 8;
 const FLAG_PERMANENT = 16;
-const CONSOLIDATION_THRESHOLD = 100;
-const MOTOR_FIRE_THRESHOLD = 100;
+const OCTAVE = 8;
+const OCTAVE_SQ = 64;
+const RING_RADIUS = 1 / OCTAVE;
+const DEFAULT_SNAP_RATIO = 3 / OCTAVE;
+const DEFAULT_SNAP_RADIUS = RING_RADIUS * DEFAULT_SNAP_RATIO;
+const MAX_FAN_IN = OCTAVE;
+const CONSOLIDATION_THRESHOLD = OCTAVE_SQ;
+const MOTOR_FIRE_THRESHOLD = OCTAVE_SQ;
+const TRUST_MAX = OCTAVE_SQ;
+const TRUST_INIT = OCTAVE_SQ >> 1;
+const TRUST_PRUNE = OCTAVE;
+const TRUST_PERM_FLOOR = 6 * OCTAVE;
 function maxLenForDepth(z) {
     return Math.min(MAX_PACKED_SYMS, 4 + Math.floor((z & 15) * 0.55));
 }
@@ -2015,8 +2190,10 @@ class WaveSoANetwork {
     brOutLen;
     brOutMask;
     brSurpriseBits;
+    brSurpriseRatio;
     brTrust;
     brConsolidation;
+    brEligibility;
     brFlags;
     brZ;
     brPulse;
@@ -2049,6 +2226,7 @@ class WaveSoANetwork {
     lastMotorWord = 'A';
     lastDeepestWord = 'A';
     lastAvgSurprise = 0.5;
+    lastChunkError = null;
     depthTermCounts = new Uint32Array(16);
     depthSurpriseSum = new Float32Array(16);
     depthSurpriseN = new Uint32Array(16);
@@ -2058,10 +2236,10 @@ class WaveSoANetwork {
     constructor(config = {}){
         this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
         this.portLayout = config.portLayout ?? 'circle';
-        this.snapRadius = config.snapRadius ?? 0.048;
+        this.snapRadius = config.snapRadius ?? DEFAULT_SNAP_RADIUS;
         this.activeBudget = config.activeBudget ?? 6000;
-        this.growthPerTick = config.growthPerTick ?? 7;
-        this.pruneThreshold = config.pruneThreshold ?? 24;
+        this.growthPerTick = config.growthPerTick ?? OCTAVE - 1;
+        this.pruneThreshold = Math.min(TRUST_INIT - OCTAVE, config.pruneThreshold ?? TRUST_PRUNE);
         this.rng = createRng(config.seed ?? 2026);
         const N = this.maxNodes;
         const Q = Math.min(N, 65536);
@@ -2106,8 +2284,10 @@ class WaveSoANetwork {
         this.brOutLen = new Uint8Array(N);
         this.brOutMask = new Uint32Array(N);
         this.brSurpriseBits = new Uint8Array(N);
+        this.brSurpriseRatio = new Uint8Array(N);
         this.brTrust = new Uint8Array(N);
         this.brConsolidation = new Uint8Array(N);
+        this.brEligibility = new Uint8Array(N);
         this.brFlags = new Uint8Array(N);
         this.brZ = new Uint8Array(N);
         this.brPulse = new Uint8Array(N);
@@ -2145,7 +2325,7 @@ class WaveSoANetwork {
                 let tid = this.cellHead[cy * GRID_DIM + cx];
                 let hops = 0;
                 while(tid !== -1 && hops < 24){
-                    if (tid !== excludeId && this.termFanIn[tid] < 8 && Math.abs(this.termZ[tid] - z) <= 2) {
+                    if (tid !== excludeId && this.termFanIn[tid] < MAX_FAN_IN && Math.abs(this.termZ[tid] - z) <= 2) {
                         const ddx = this.termX[tid] - x;
                         const ddy = this.termY[tid] - y;
                         const d2 = ddx * ddx + ddy * ddy;
@@ -2202,8 +2382,11 @@ class WaveSoANetwork {
         this.brOutHi[id] = outHi >>> 0;
         this.brOutLen[id] = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
         this.brOutMask[id] = outMask >>> 0;
-        this.brSurpriseBits[id] = 8;
-        this.brTrust[id] = 100;
+        this.brSurpriseBits[id] = OCTAVE;
+        this.brSurpriseRatio[id] = OCTAVE_SQ >> 1;
+        this.brTrust[id] = TRUST_INIT;
+        this.brConsolidation[id] = 0;
+        this.brEligibility[id] = 0;
         this.brFlags[id] = FLAG_ALIVE | FLAG_ACTIVE;
         this.brPulse[id] = 180;
         this.brNextIn[id] = this.termFirstIn[dstId];
@@ -2232,7 +2415,7 @@ class WaveSoANetwork {
         const seedPacked = packWordGroup('A');
         evaluatePackedWordGroup(seedPacked.lo, seedPacked.hi, seedPacked.len, 0, 0, 0, 4, _evalOut);
         if (this.portLayout === 'circle') {
-            const rInner = 0.125;
+            const rInner = RING_RADIUS;
             for(let i = 0; i < portCount; i++){
                 const angle = i / portCount * Math.PI * 2 - Math.PI / 2;
                 const x = 0.5 + Math.cos(angle) * rInner;
@@ -2274,39 +2457,12 @@ class WaveSoANetwork {
             len: count
         };
     }
-    mutatePackedGenome(lo, hi, len) {
-        const n = Math.max(1, Math.min(12, len));
-        let nLo = lo >>> 0;
-        let nHi = hi >>> 0;
-        let nLen = n;
-        const roll = this.rng();
-        if (roll < 0.5) {
-            const idx = this.rng() * n | 0;
-            const op = this.rng() * 4 | 0;
-            const dir = 1 + (this.rng() * 3 | 0);
-            const nib = op << 2 | dir;
-            if (idx < 8) {
-                const shift = idx * 4;
-                nLo = (nLo & ~(0xf << shift) | nib << shift) >>> 0;
-            } else {
-                const shift = (idx - 8) * 4;
-                nHi = (nHi & ~(0xf << shift) | nib << shift) >>> 0;
-            }
-        } else if (roll < 0.8 && nLen < 12) {
-            const op = this.rng() * 4 | 0;
-            const dir = 1 + (this.rng() * 3 | 0);
-            const nib = op << 2 | dir;
-            if (nLen < 8) nLo = (nLo | nib << nLen * 4) >>> 0;
-            else nHi = (nHi | nib << (nLen - 8) * 4) >>> 0;
-            nLen++;
-        } else if (nLen > 1) {
-            nLen--;
-        }
-        return {
-            lo: nLo,
-            hi: nHi,
-            len: nLen
-        };
+    getSpatialError(x, y) {
+        const chunks = this.lastChunkError;
+        if (!chunks || chunks.length < 64) return 0.5;
+        const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+        const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+        return chunks[cy * 8 + cx];
     }
     sproutOutwardBranch(parentId, worldPackedLo, worldPackedHi, worldPackedLen) {
         if (this.branchCount >= this.maxNodes) return -1;
@@ -2316,20 +2472,21 @@ class WaveSoANetwork {
         const pZ = this.termZ[parentId];
         const pDir = this.termDir[parentId];
         const pRole = this.termRole[parentId];
-        const nextZ = pRole === ROLE_INPUT_PORT ? 0 : Math.max(0, Math.min(15, pZ + (pDir !== 0 ? pDir : this.rng() < 0.72 ? 1 : -1)));
-        const spread = (this.rng() - 0.5) * 0.92;
+        const nextZ = pRole === ROLE_INPUT_PORT ? 0 : Math.max(0, Math.min(15, pZ + (pDir !== 0 ? pDir : this.rng() < 0.75 ? 1 : -1)));
+        const spread = (this.rng() - 0.5) * (Math.PI / 3.5);
         let angle = pAngle + spread;
         if (this.portLayout === 'circle') {
             const distCenter = Math.hypot(px - 0.5, py - 0.5);
-            if (distCenter > 0.45) {
-                angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? 1.25 : -1.25);
+            if (distCenter > 0.5 - RING_RADIUS * 0.375) {
+                angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI * 0.375 : -Math.PI * 0.375);
             }
-        } else if (py < 0.08) {
-            angle = (this.rng() - 0.5) * Math.PI * 0.6;
+        } else if (py < RING_RADIUS * 0.625) {
+            angle = (this.rng() - 0.5) * Math.PI * 0.625;
         }
-        const stepDist = 0.022 + this.rng() * 0.036 * (1 - nextZ * 0.03);
-        const nx = Math.max(0.03, Math.min(0.97, px + Math.cos(angle) * stepDist));
-        const ny = Math.max(0.03, Math.min(0.97, py + Math.sin(angle) * stepDist));
+        const baseStep = RING_RADIUS * 0.25;
+        const stepDist = baseStep * (0.75 + this.rng() * (1 - nextZ / 32));
+        const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
+        const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
         const seedLo = pRole === ROLE_INPUT_PORT ? worldPackedLo : this.termSurpriseMask[parentId] !== 0 ? surpriseMaskToPackedWord(this.termSurpriseMask[parentId]).lo : this.termArrLo[parentId];
         const seedHi = pRole === ROLE_INPUT_PORT ? worldPackedHi : this.termArrHi[parentId];
         const seedLen = pRole === ROLE_INPUT_PORT ? worldPackedLen : this.termArrLen[parentId];
@@ -2337,7 +2494,7 @@ class WaveSoANetwork {
         const maxLen = maxLenForDepth(nextZ);
         evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
         let dstId = -1;
-        if (nextZ === 0 && pDir < 0 && this.motorPortIds.length > 0 && this.rng() < 0.42) {
+        if (nextZ === 0 && pDir < 0 && this.motorPortIds.length > 0 && this.rng() < 3 / OCTAVE) {
             let bestM = this.motorPortIds[0];
             let bestD = 999;
             for(let i = 0; i < this.motorPortIds.length; i++){
@@ -2366,13 +2523,25 @@ class WaveSoANetwork {
         const wp = packWordGroup(worldString);
         let added = 0;
         const limit = Math.min(count, this.maxNodes - this.branchCount);
+        const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
+        const pickCandidate = ()=>{
+            if (this.termCount < 48 || this.rng() < 2 / OCTAVE) {
+                return this.inputPortIds[this.rng() * this.inputPortIds.length | 0];
+            }
+            const windowStart = Math.max(0, this.termCount - 4096);
+            return windowStart + (this.rng() * (this.termCount - windowStart) | 0);
+        };
         for(let i = 0; i < limit; i++){
-            let parentId;
-            if (this.termCount < 48 || this.rng() < 0.22) {
-                parentId = this.inputPortIds[this.rng() * this.inputPortIds.length | 0];
-            } else {
-                const windowStart = Math.max(0, this.termCount - 4096);
-                parentId = windowStart + (this.rng() * (this.termCount - windowStart) | 0);
+            let parentId = pickCandidate();
+            if (hasSpatialMap) {
+                const altId = pickCandidate();
+                const errA = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
+                const errB = this.getSpatialError(this.termX[altId], this.termY[altId]);
+                if (errB > errA) parentId = altId;
+                const chosenErr = Math.max(errA, errB);
+                if (count <= OCTAVE && chosenErr < 1 / OCTAVE && this.rng() >= 1 / OCTAVE) {
+                    continue;
+                }
             }
             const bId = this.sproutOutwardBranch(parentId, wp.lo, wp.hi, wp.len);
             if (bId >= 0) added++;
@@ -2403,9 +2572,12 @@ class WaveSoANetwork {
         }
         return len;
     }
-    step(worldString) {
+    step(worldString, spatialChunkError) {
         this.tick++;
         const stamp = this.tick;
+        if (spatialChunkError !== undefined) {
+            this.lastChunkError = spatialChunkError;
+        }
         const wp = packWordGroup(worldString);
         evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, 0, 0, 0, MAX_PACKED_SYMS, _evalOut);
         const worldMask = _evalOut.mask;
@@ -2413,6 +2585,8 @@ class WaveSoANetwork {
             const bId = this.activeBranchIds[i];
             const p = this.brPulse[bId];
             this.brPulse[bId] = p > 48 ? p - 48 : 0;
+            const elig = this.brEligibility[bId];
+            if (elig > 0) this.brEligibility[bId] = elig - 1;
         }
         const budget = Math.min(this.branchCount, this.activeBudget, this.waveCur.length);
         for(let i = 0; i < this.inputPortIds.length; i++){
@@ -2449,6 +2623,7 @@ class WaveSoANetwork {
         let bestFiredSurprise = 99;
         let bestAnyMotorId = this.motorPortIds[0] ?? 0;
         let bestAnySurprise = 99;
+        let motorResonanceCredit = 0;
         const touchedMotorBranches = new Set();
         for(let i = 0; i < this.motorPortIds.length; i++){
             const mId = this.motorPortIds[i];
@@ -2456,12 +2631,12 @@ class WaveSoANetwork {
             let chargeGain = 0;
             while(bId !== -1 && activeCount < this.activeBranchIds.length){
                 touchedMotorBranches.add(bId);
-                const sBits = this.scoreBranchReceiptInhibit(bId, worldMask);
-                surpriseSum += sBits / 32;
+                const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask);
+                surpriseSum += relRatio;
                 if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
                 this.brPulse[bId] = 255;
                 this.activeBranchIds[activeCount++] = bId;
-                chargeGain += Math.max(5, 22 - sBits * 2);
+                chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
                 bId = this.brNextIn[bId];
             }
             this.resolveConvergentTerminal(mId);
@@ -2472,15 +2647,23 @@ class WaveSoANetwork {
             }
             this.commitWinningPrediction(mId);
             this.termLastHopTick[mId] = stamp;
-            const nextCharge = Math.min(250, Math.floor(this.termFireCharge[mId] * 0.84) + Math.min(85, chargeGain));
+            const leaked = this.termFireCharge[mId] * (OCTAVE - 1) >> 3;
+            const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
             if (nextCharge >= MOTOR_FIRE_THRESHOLD) {
                 this.termFireCharge[mId] = nextCharge - MOTOR_FIRE_THRESHOLD;
                 this.termFiredTick[mId] = stamp;
                 this.motorFiredMask |= 1 << i;
                 this.totalMotorFires++;
-                if (this.termSurpriseBits[mId] < bestFiredSurprise) {
-                    bestFiredSurprise = this.termSurpriseBits[mId];
+                const mSurprise = this.termSurpriseBits[mId];
+                if (mSurprise < bestFiredSurprise) {
+                    bestFiredSurprise = mSurprise;
                     bestFiredMotorId = mId;
+                }
+                const bestIn = this.findWinnerBranch(mId);
+                if (bestIn !== -1) {
+                    const rFixed = this.brSurpriseRatio[bestIn];
+                    if (rFixed <= OCTAVE) motorResonanceCredit = 1;
+                    else if (rFixed > OCTAVE_SQ >> 1 && motorResonanceCredit === 0) motorResonanceCredit = -1;
                 }
             } else {
                 this.termFireCharge[mId] = nextCharge;
@@ -2507,10 +2690,10 @@ class WaveSoANetwork {
                 continue;
             }
             const dstId = this.brDst[bId];
-            const sBits = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
-            surpriseSum += sBits / 32;
+            const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
+            surpriseSum += relRatio;
             if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
-            this.depthSurpriseSum[z] += sBits / 32;
+            this.depthSurpriseSum[z] += relRatio;
             this.depthSurpriseN[z]++;
             this.forwardBranchSignal(bId);
             this.brPulse[bId] = 255;
@@ -2538,6 +2721,27 @@ class WaveSoANetwork {
             }
             this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
         }
+        if (motorResonanceCredit !== 0) {
+            for(let i = 0; i < activeCount; i++){
+                const bId = this.activeBranchIds[i];
+                const elig = this.brEligibility[bId];
+                if (elig === 0) continue;
+                const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
+                if (motorResonanceCredit > 0) {
+                    const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+                    this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
+                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
+                    this.brConsolidation[bId] = nextCons;
+                    if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+                        this.brFlags[bId] |= FLAG_PERMANENT;
+                        this.permanentBranches++;
+                    }
+                } else if (!isPerm) {
+                    if (this.brTrust[bId] > 1) this.brTrust[bId]--;
+                    if (this.brConsolidation[bId] > 0) this.brConsolidation[bId]--;
+                }
+            }
+        }
         const tmp = this.waveCur;
         this.waveCur = this.waveNext;
         this.waveNext = tmp;
@@ -2556,23 +2760,32 @@ class WaveSoANetwork {
         }
         return this.getStats();
     }
+    findWinnerBranch(tId) {
+        let cur = this.termFirstIn[tId];
+        let hops = 0;
+        while(cur !== -1 && hops < 32){
+            if (this.brFlags[cur] & FLAG_WINNER) return cur;
+            cur = this.brNextIn[cur];
+            hops++;
+        }
+        return this.termFirstIn[tId];
+    }
     scoreBranchReceiptInhibit(bId, targetMask) {
-        const arrMask = this.brOutMask[bId];
-        const inhExcess = inhibit32(arrMask, targetMask);
-        const inhDeficit = inhibit32(targetMask, arrMask);
-        const surpriseBits = popcount32((inhExcess | inhDeficit) >>> 0);
-        this.brSurpriseBits[bId] = surpriseBits;
+        const rel = computeRelativeSurprise(this.brOutMask[bId], targetMask);
+        const ratioFixed = Math.min(OCTAVE_SQ, Math.round(rel.ratio * OCTAVE_SQ));
+        this.brSurpriseBits[bId] = rel.diffBits;
+        this.brSurpriseRatio[bId] = ratioFixed;
         this.brFlags[bId] |= FLAG_ACTIVE;
-        if (surpriseBits === 0) {
-            this.brTrust[bId] = Math.min(255, this.brTrust[bId] + 18);
+        if (rel.diffBits === 0) {
+            this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
             this.brFlags[bId] |= FLAG_FROZEN;
-        } else if (surpriseBits <= 2) {
-            this.brTrust[bId] = Math.min(255, this.brTrust[bId] + 8);
+        } else if (ratioFixed <= OCTAVE) {
+            this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + (OCTAVE >> 1));
             this.brFlags[bId] &= ~FLAG_FROZEN;
         } else {
             this.brFlags[bId] &= ~FLAG_FROZEN;
         }
-        return surpriseBits;
+        return rel.ratio;
     }
     forwardBranchSignal(bId) {
         const srcId = this.brSrc[bId];
@@ -2589,39 +2802,56 @@ class WaveSoANetwork {
     }
     commitWinningPrediction(tId) {
         let cur = this.termFirstIn[tId];
-        let bestId = cur;
+        let bestId = -1;
+        let secondId = -1;
         let bestTrust = -1;
+        let secondTrust = -1;
         let hops = 0;
         while(cur !== -1 && hops < 32){
-            if (this.brFlags[cur] & FLAG_WINNER) {
+            const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
+            const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
+            if (tr > bestTrust) {
+                secondTrust = bestTrust;
+                secondId = bestId;
+                bestTrust = tr;
                 bestId = cur;
-                break;
-            }
-            if (this.brTrust[cur] > bestTrust) {
-                bestTrust = this.brTrust[cur];
-                bestId = cur;
+            } else if (tr > secondTrust) {
+                secondTrust = tr;
+                secondId = cur;
             }
             cur = this.brNextIn[cur];
             hops++;
         }
-        if (bestId !== -1) {
-            this.termArrLo[tId] = this.brOutLo[bestId];
-            this.termArrHi[tId] = this.brOutHi[bestId];
-            this.termArrLen[tId] = this.brOutLen[bestId];
+        if (bestId === -1) return;
+        if (this.termRole[tId] === ROLE_CRYSTALLIZED && secondId !== -1 && this.brSurpriseRatio[bestId] > OCTAVE && this.brOutMask[bestId] !== this.brOutMask[secondId]) {
+            const compMask = inhibit32(this.brOutMask[bestId], this.brOutMask[secondId]);
+            if (compMask !== 0) {
+                const compWord = surpriseMaskToPackedWord(compMask);
+                this.termArrLo[tId] = compWord.lo;
+                this.termArrHi[tId] = compWord.hi;
+                this.termArrLen[tId] = compWord.len;
+                return;
+            }
         }
+        this.termArrLo[tId] = this.brOutLo[bestId];
+        this.termArrHi[tId] = this.brOutHi[bestId];
+        this.termArrLen[tId] = this.brOutLen[bestId];
     }
     resolveConvergentTerminal(tId) {
         const bId = this.termFirstIn[tId];
         if (bId === -1) return;
         let bestId = bId;
+        let bestRatio = this.brSurpriseRatio[bId];
         let bestErr = this.brSurpriseBits[bId];
         let bestTrust = this.brTrust[bId];
         let cur = bId;
         let hops = 0;
         while(cur !== -1 && hops < 32){
+            const rFixed = this.brSurpriseRatio[cur];
             const err = this.brSurpriseBits[cur];
             const tr = this.brTrust[cur];
-            if (err < bestErr || err === bestErr && tr > bestTrust) {
+            if (rFixed < bestRatio || rFixed === bestRatio && tr > bestTrust) {
+                bestRatio = rFixed;
                 bestErr = err;
                 bestTrust = tr;
                 bestId = cur;
@@ -2629,24 +2859,14 @@ class WaveSoANetwork {
             cur = this.brNextIn[cur];
             hops++;
         }
-        this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? inhibit32(this.brOutMask[bestId], this.termPredMask[tId]) : inhibit32(this.termPredMask[tId], this.brOutMask[bestId]);
+        const targetMask = this.termPredMask[tId];
+        const bestExcess = inhibit32(this.brOutMask[bestId], targetMask);
+        const bestDeficit = inhibit32(targetMask, this.brOutMask[bestId]);
+        this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
         this.termSurpriseBits[tId] = bestErr;
-        if (this.termRole[tId] === ROLE_MOTOR_PORT) {
-            const srcId = this.brSrc[bestId];
-            if (this.termRole[srcId] === ROLE_CRYSTALLIZED) {
-                let up = this.termFirstIn[srcId];
-                let uHops = 0;
-                while(up !== -1 && uHops < 16){
-                    if (this.brFlags[up] & FLAG_WINNER) {
-                        if (bestErr <= 3) this.brTrust[up] = Math.min(255, this.brTrust[up] + 12);
-                        else if (bestErr >= 8) this.brTrust[up] = Math.max(0, this.brTrust[up] - 8);
-                        break;
-                    }
-                    up = this.brNextIn[up];
-                    uHops++;
-                }
-            }
-        } else if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestErr >= 6 && (this.tick & 7) === 0) {
+        const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
+        const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+        if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestRatio > 3 * OCTAVE && (this.tick & OCTAVE - 1) === 0) {
             this.termPredLo[tId] = this.brOutLo[bestId];
             this.termPredHi[tId] = this.brOutHi[bestId];
             this.termPredLen[tId] = this.brOutLen[bestId];
@@ -2658,36 +2878,45 @@ class WaveSoANetwork {
             const isPerm = (this.brFlags[cur] & FLAG_PERMANENT) !== 0;
             if (cur === bestId) {
                 this.brFlags[cur] |= FLAG_WINNER;
-                if (bestErr <= 4) {
-                    this.brTrust[cur] = Math.min(255, this.brTrust[cur] + 10);
-                    const gain = bestErr === 0 ? 18 : 10;
-                    const nextCons = Math.min(255, this.brConsolidation[cur] + gain);
+                this.brEligibility[cur] = OCTAVE;
+                if (bestRatio <= OCTAVE) {
+                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + (OCTAVE >> 1));
+                    const gain = (bestErr === 0 ? OCTAVE : OCTAVE >> 1) + spatialLockedBonus;
+                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
                     this.brConsolidation[cur] = nextCons;
                     if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
                         this.brFlags[cur] |= FLAG_PERMANENT;
                         this.permanentBranches++;
                     }
                 } else if (!isPerm) {
-                    this.brTrust[cur] = Math.max(20, this.brTrust[cur] - 3);
+                    this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 2);
                     if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
                 }
             } else {
                 this.brFlags[cur] &= ~FLAG_WINNER;
                 if (isPerm) {
-                    this.brTrust[cur] = Math.max(120, this.brTrust[cur]);
+                    this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
                 } else {
-                    const delta = this.brSurpriseBits[cur] - bestErr;
-                    if (delta > 0) {
-                        this.brTrust[cur] = Math.max(0, this.brTrust[cur] - Math.min(24, 6 + delta * 2));
+                    const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
+                    if (deltaRatio > 0) {
+                        const decay = Math.max(2, Math.min(OCTAVE * 2, Math.ceil(deltaRatio / 4)));
+                        this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
                         if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
                     }
                     if (this.brTrust[cur] <= this.pruneThreshold) {
-                        const nextG = this.rng() < 0.78 ? this.mutatePackedGenome(this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId]) : this.randomChiralGenome(2 + (this.rng() * 5 | 0));
+                        let nextG;
+                        if (this.rng() >= 1 / OCTAVE) {
+                            const edit = synthesizeDirectedOperator(this.brOutLo[bestId], this.brOutHi[bestId], this.brOutLen[bestId], this.termPredLo[tId], this.termPredHi[tId], this.termPredLen[tId], bestExcess, bestDeficit);
+                            nextG = applyDirectedEditToGenome(this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], edit);
+                        } else {
+                            nextG = this.randomChiralGenome(2 + (this.rng() * 4 | 0));
+                        }
                         this.brGenomeLo[cur] = nextG.lo;
                         this.brGenomeHi[cur] = nextG.hi;
                         this.brGenomeLen[cur] = nextG.len;
-                        this.brTrust[cur] = 86;
+                        this.brTrust[cur] = TRUST_INIT;
                         this.brConsolidation[cur] = 0;
+                        this.brEligibility[cur] = 0;
                         this.prunedCount++;
                     }
                 }
@@ -2791,8 +3020,10 @@ class WaveSoANetwork {
             outWord: unpackWordGroup(this.brOutLo[id], this.brOutHi[id], this.brOutLen[id]),
             outMask: this.brOutMask[id],
             surpriseBits: this.brSurpriseBits[id],
+            surpriseRatio: this.brSurpriseRatio[id] / OCTAVE_SQ,
             trust: this.brTrust[id],
             consolidation: this.brConsolidation[id],
+            eligibility: this.brEligibility[id],
             flags: this.brFlags[id],
             pulse: this.brPulse[id],
             angle: this.termAngle[this.brDst[id]]
@@ -2811,11 +3042,11 @@ class WaveSoANetwork {
         if (locked && !wasPerm) {
             this.brFlags[id] |= FLAG_PERMANENT;
             this.brConsolidation[id] = Math.max(CONSOLIDATION_THRESHOLD, this.brConsolidation[id]);
-            this.brTrust[id] = Math.max(180, this.brTrust[id]);
+            this.brTrust[id] = Math.max(TRUST_PERM_FLOOR, this.brTrust[id]);
             this.permanentBranches++;
         } else if (!locked && wasPerm) {
             this.brFlags[id] &= ~FLAG_PERMANENT;
-            this.brConsolidation[id] = 40;
+            this.brConsolidation[id] = OCTAVE_SQ >> 2;
             this.permanentBranches = Math.max(0, this.permanentBranches - 1);
         }
     }
@@ -2831,7 +3062,7 @@ class WaveSoANetwork {
         }
         return this.branchCount > 0 ? this.inspectBranch(0) : null;
     }
-    getInternalWorldSnapshot() {
+    getInternalWorldSnapshot(maxTerminals = 49) {
         const layers = [];
         let maxAct = 1;
         for(let z = 0; z < 16; z++){
@@ -2882,10 +3113,51 @@ class WaveSoANetwork {
                 surpriseBits: this.termSurpriseBits[mid]
             });
         }
+        const cap = Math.max(1, Math.min(maxTerminals, this.termCount));
+        const portEnd = Math.min(this.termCount, this.inputPortIds.length + this.motorPortIds.length);
+        const chosenIds = [];
+        for(let id = 0; id < portEnd && chosenIds.length < cap; id++){
+            chosenIds.push(id);
+        }
+        const rem = cap - chosenIds.length;
+        const crystTotal = Math.max(0, this.termCount - portEnd);
+        if (rem > 0 && crystTotal > 0) {
+            if (crystTotal <= rem) {
+                for(let id = portEnd; id < this.termCount; id++)chosenIds.push(id);
+            } else {
+                const stride = crystTotal / rem;
+                for(let k = 0; k < rem; k++){
+                    const id = portEnd + Math.min(crystTotal - 1, Math.floor(k * stride));
+                    chosenIds.push(id);
+                }
+            }
+        }
+        const terminals = [];
+        for(let i = 0; i < chosenIds.length; i++){
+            const id = chosenIds[i];
+            const lastHop = this.termLastHopTick[id];
+            const arrWord = unpackWordGroup(this.termArrLo[id], this.termArrHi[id], this.termArrLen[id]);
+            const predWord = unpackWordGroup(this.termPredLo[id], this.termPredHi[id], this.termPredLen[id]);
+            terminals.push({
+                id,
+                x: this.termX[id],
+                y: this.termY[id],
+                z: this.termZ[id],
+                role: this.termRole[id],
+                word: lastHop > 0 ? arrWord : predWord,
+                predWord,
+                surpriseBits: this.termSurpriseBits[id],
+                fanIn: this.termFanIn[id],
+                lastHopTick: lastHop,
+                active: lastHop > 0 && this.tick - lastHop <= 16
+            });
+        }
         return {
             tick: this.tick,
             layers,
             motorPorts,
+            terminals,
+            totalTerminals: this.termCount,
             firedMask: this.motorFiredMask,
             totalMotorFires: this.totalMotorFires,
             masterWordGroup: masterWords.length > 0 ? masterWords.join(' ') : this.lastMotorWord || 'A',
@@ -2893,8 +3165,8 @@ class WaveSoANetwork {
         };
     }
     getStats() {
-        const brainBytesAllocated = this.maxNodes * (58 + 42);
-        const brainBytesUsed = this.termCount * 58 + this.branchCount * 42;
+        const brainBytesAllocated = this.maxNodes * (58 + 44);
+        const brainBytesUsed = this.termCount * 58 + this.branchCount * 44;
         const depthProfile = [];
         for(let z = 0; z < 16; z++){
             depthProfile.push({
@@ -4603,34 +4875,37 @@ class WaveHybridRenderer {
             }
         }
     }
-    renderMoireBarcodeGallery(canvas, snap, style, phaseSec, selectedLayerZ) {
+    renderMoireBarcodeGallery(canvas, snap, style, phaseSec, selectedTerminalId) {
         const ctx = canvas.getContext('2d');
         if (!ctx) return [];
         const W = canvas.width;
         const H = canvas.height;
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, W, H);
-        const cols = 4;
-        const rows = 4;
-        const cellW = W / (cols + 0.65);
-        const cellH = H / (rows + 0.55);
+        const terms = snap.terminals;
+        const count = terms.length;
+        if (count === 0) return [];
+        const cols = Math.max(4, Math.ceil(Math.sqrt(count)));
+        const rows = Math.max(1, Math.ceil(count / cols));
+        const cellW = W / (cols + 0.7);
+        const cellH = H / (rows + 0.65);
         const outerR = Math.min(cellW, cellH) * 0.96;
         const innerR = outerR * 0.28;
         const offsetX = (W - (cols - 0.5) * cellW) * 0.5;
         const offsetY = (H - (rows - 1) * cellH) * 0.5;
         const hits = [];
-        for(let z = 0; z < 16; z++){
-            const row = Math.floor(z / cols);
-            const col = z % cols;
+        for(let i = 0; i < count; i++){
+            const t = terms[i];
+            const row = Math.floor(i / cols);
+            const col = i % cols;
             const stagger = row % 2 === 1 ? cellW * 0.5 : 0;
             const cx = offsetX + col * cellW + stagger;
             const cy = offsetY + row * cellH;
-            const layer = snap.layers[z];
-            const hasActivity = Boolean(layer && layer.word);
-            const word = hasActivity ? layer.word : snap.masterWordGroup || 'ABC CBA';
+            const word = t.word || 'A';
             const dir = (row + col) % 2 === 0 ? 1 : -1;
             hits.push({
-                z,
+                terminalId: t.id,
+                z: t.z,
                 cx,
                 cy,
                 r: Math.min(cellW, cellH) * 0.48,
@@ -4638,27 +4913,27 @@ class WaveHybridRenderer {
             });
             drawRadialBarcode(ctx, cx, cy, innerR, outerR, word, {
                 style,
-                rotation: -Math.PI * 0.5 + dir * (phaseSec * 0.16 + z * 0.23),
+                rotation: -Math.PI * 0.5 + dir * (phaseSec * 0.14 + t.id % 13 * 0.24),
                 fillCenter: false,
                 halo: false,
-                alpha: hasActivity ? 0.94 : 0.44
+                alpha: t.active ? 0.95 : 0.48
             });
-            ctx.save();
-            if (selectedLayerZ === z) {
+            if (selectedTerminalId === t.id) {
+                ctx.save();
                 ctx.beginPath();
-                ctx.arc(cx, cy, innerR * 0.88, 0, Math.PI * 2);
+                ctx.arc(cx, cy, Math.max(7, innerR * 0.95), 0, Math.PI * 2);
                 ctx.fillStyle = '#FFFFFF';
                 ctx.fill();
                 ctx.strokeStyle = '#0000FF';
                 ctx.lineWidth = 2;
                 ctx.stroke();
+                ctx.fillStyle = '#0000FF';
+                ctx.font = 'bold 8px monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(`#${t.id}`, cx, cy);
+                ctx.restore();
             }
-            ctx.fillStyle = selectedLayerZ === z ? '#0000FF' : hasActivity ? '#000000' : 'rgba(0,0,0,0.45)';
-            ctx.font = 'bold 9px monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`z${z}`, cx, cy);
-            ctx.restore();
         }
         return hits;
     }
@@ -5000,7 +5275,7 @@ function mountWaveCpuV2(root) {
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot k" style="background:#000"></span></span>
-              <span class="title-pill"><span class="title-code">02B</span>MOIR&Eacute; BARCODE FIELD (z0&ndash;15)</span>
+              <span class="title-pill"><span class="title-code">02B</span>TERMINAL MOIR&Eacute; FIELD</span>
               <span class="title-stripes" aria-hidden="true"></span>
               <div class="btn-row">
                 <button type="button" class="retro-btn icon-only gal-style-btn is-black" data-style="lines" title="Radial Barcode Rays (Strongest Moiré)">${ICO.rays}</button>
@@ -5010,10 +5285,10 @@ function mountWaveCpuV2(root) {
             </div>
             <div class="org-body">
               <div class="internal-canvas-wrap">
-                <canvas id="moireGalleryCanvas" width="512" height="512" aria-label="16-layer interlocking moiré circular barcode gallery"></canvas>
+                <canvas id="moireGalleryCanvas" width="512" height="512" aria-label="Individual terminal interlocking moiré circular barcode field"></canvas>
               </div>
               <div id="galleryReadout" class="mono-box" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span id="galleryLayerTag" class="badge-tag badge-k">ALL z0–15</span>
+                <span id="galleryLayerTag" class="badge-tag badge-k">0 T</span>
                 <strong id="galleryWordVal">A</strong>
                 <span id="motorFireBadge" class="badge-tag badge-g">FIRE 0</span>
               </div>
@@ -5228,9 +5503,9 @@ function mountWaveCpuV2(root) {
                 <button type="button" class="retro-btn cap-btn" data-cap="1000000">1M</button>
               </div>
               <div class="slider-row">
-                <span title="Fan-in Snap Radius">SNAP R</span>
-                <input id="snapSlider" type="range" min="15" max="95" value="48" />
-                <span id="snapVal" class="badge-tag">0.048</span>
+                <span title="Fan-in Snap Radius (3/8 R)">SNAP R</span>
+                <input id="snapSlider" type="range" min="15" max="95" value="47" />
+                <span id="snapVal" class="badge-tag">0.047</span>
               </div>
               <div class="slider-row">
                 <span title="Growth per Tick">GROW/T</span>
@@ -5326,7 +5601,7 @@ function mountWaveCpuV2(root) {
         maxNodes: maxCapacity,
         portLayout,
         portCount: 16,
-        snapRadius: 0.048,
+        snapRadius: DEFAULT_SNAP_RADIUS,
         activeBudget: 6000,
         growthPerTick: 7,
         seed: 2026
@@ -5347,7 +5622,7 @@ function mountWaveCpuV2(root) {
     let internalFusionMode = 'weighted_maj';
     let internalViewMode = 'hybrid';
     let galleryBarcodeStyle = 'lines';
-    let selectedGalleryZ = null;
+    let selectedGalleryTermId = null;
     let galleryHits = [];
     const renderOpts = {
         boardMode: 'rgb3',
@@ -5428,7 +5703,7 @@ function mountWaveCpuV2(root) {
         }
         phaseDrift = phaseDrift + 2 & 255;
         board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
-        lastStats = net.step(worldString);
+        lastStats = net.step(worldString, board.chunkError);
         internalSnap = net.getInternalWorldSnapshot();
         board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
         lastMetrics = board.computeError();
@@ -5445,7 +5720,7 @@ function mountWaveCpuV2(root) {
     }
     function drawMindPage(nowSec = performance.now() / 1000) {
         renderer.renderInternalWorldCanvas(internalWorldCanvas, board, internalSnap, internalViewMode, renderOpts.barcodeStyle ?? 'blocks', nowSec);
-        galleryHits = renderer.renderMoireBarcodeGallery(moireGalleryCanvas, internalSnap, galleryBarcodeStyle, nowSec, selectedGalleryZ);
+        galleryHits = renderer.renderMoireBarcodeGallery(moireGalleryCanvas, internalSnap, galleryBarcodeStyle, nowSec, selectedGalleryTermId);
     }
     function drawActivePage() {
         if (activePage === 'world') {
@@ -5609,12 +5884,17 @@ function mountWaveCpuV2(root) {
             const layerTag = root.querySelector('#galleryLayerTag');
             const wordVal = root.querySelector('#galleryWordVal');
             if (layerTag && wordVal) {
-                if (selectedGalleryZ !== null) {
-                    const L = internalSnap.layers[selectedGalleryZ];
-                    layerTag.textContent = `z${selectedGalleryZ} (${L?.terminalCount ?? 0}n)`;
-                    wordVal.textContent = L?.word || 'A';
-                } else {
-                    layerTag.textContent = `ALL z0–15`;
+                if (selectedGalleryTermId !== null) {
+                    const term = internalSnap.terminals.find((x)=>x.id === selectedGalleryTermId);
+                    if (term) {
+                        layerTag.textContent = `T#${term.id} · z${term.z}`;
+                        wordVal.textContent = term.word || 'A';
+                    } else {
+                        selectedGalleryTermId = null;
+                    }
+                }
+                if (selectedGalleryTermId === null) {
+                    layerTag.textContent = `${internalSnap.terminals.length} / ${fmtNum(internalSnap.totalTerminals)} T`;
                     wordVal.textContent = internalSnap.masterWordGroup;
                 }
             }
@@ -5777,12 +6057,14 @@ function mountWaveCpuV2(root) {
                 });
             });
             const status = isPerm ? '<span class="badge-tag badge-k">PERMANENT LOCKED</span>' : b.flags & FLAG_FROZEN ? '<span class="badge-tag badge-g">FROZEN</span>' : b.flags & FLAG_WINNER ? '<span class="badge-tag badge-g">WINNER</span>' : '<span class="badge-tag badge-b">ACTIVE</span>';
+            const rhoPct = Math.round(b.surpriseRatio * 100);
             readout.innerHTML = `
         <div class="trace-row"><strong>BR #${b.id} (z=${b.z})</strong>${status}</div>
         <div class="trace-row"><span>HEX (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
         <div class="trace-row"><span>WORD</span><strong>${b.outWord}</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
-        <div class="trace-row"><span>INH (A &amp; ~P)</span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${b.surpriseBits}b · T${b.trust}</strong></div>
+        <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
+        <div class="trace-row"><span>TRUST / ELIG</span><strong>T${b.trust}/${TRUST_MAX} · E${b.eligibility}/${OCTAVE}</strong></div>
         <div class="trace-row">
           <span>LOCK</span>
           <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
@@ -5804,6 +6086,7 @@ function mountWaveCpuV2(root) {
             if (!t) return;
             const roleName = t.role === ROLE_INPUT_PORT ? 'IN' : t.role === ROLE_MOTOR_PORT ? 'M0' : 'HUB';
             const dirLabel = t.dir > 0 ? '↑ z+1' : t.dir < 0 ? '↓ z-1' : 'PORT';
+            const firePct = Math.min(100, Math.round(t.fireCharge / MOTOR_FIRE_THRESHOLD * 100));
             svg.innerHTML = `
         <circle cx="77" cy="112" r="36" fill="#000" />
         <circle cx="75" cy="110" r="36" fill="#fff" stroke="${t.role === ROLE_INPUT_PORT ? '#FF0000' : t.role === ROLE_MOTOR_PORT ? '#00B800' : '#0000FF'}" stroke-width="3" />
@@ -5817,7 +6100,7 @@ function mountWaveCpuV2(root) {
         <div class="trace-row"><span>z / LEN</span><strong>z=${t.z} (${maxLenForDepth(t.z)})</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${t.presetPredWord}</strong></div>
         <div class="trace-row"><span>CONTENT</span><strong>${t.arrivingWord}</strong></div>
-        <div class="trace-row"><span>FIRE CHARGE</span><strong>${t.fireCharge}% (T${t.lastFireTick})</strong></div>
+        <div class="trace-row"><span>FIRE CHARGE</span><strong>${firePct}% (${t.fireCharge}/${MOTOR_FIRE_THRESHOLD} · T${t.lastFireTick})</strong></div>
         <div class="trace-row"><span>INH</span><strong style="color:${t.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${t.surpriseWord} (${t.surpriseBits}b)</strong></div>
       `;
         }
@@ -5929,16 +6212,20 @@ function mountWaveCpuV2(root) {
         const rect = moireGalleryCanvas.getBoundingClientRect();
         const x = (ev.clientX - rect.left) / rect.width * moireGalleryCanvas.width;
         const y = (ev.clientY - rect.top) / rect.height * moireGalleryCanvas.height;
-        let bestZ = null;
+        let bestTermId = null;
         let bestD = 9999;
         for (const c of galleryHits){
             const d = Math.hypot(x - c.cx, y - c.cy);
             if (d <= c.r && d < bestD) {
                 bestD = d;
-                bestZ = c.z;
+                bestTermId = c.terminalId;
             }
         }
-        selectedGalleryZ = selectedGalleryZ === bestZ ? null : bestZ;
+        selectedGalleryTermId = selectedGalleryTermId === bestTermId ? null : bestTermId;
+        if (selectedGalleryTermId !== null) {
+            renderOpts.selectedTerminalId = selectedGalleryTermId;
+            renderOpts.selectedBranchId = null;
+        }
         drawMindPage();
         updateUI();
     });

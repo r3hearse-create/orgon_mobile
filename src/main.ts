@@ -30,11 +30,15 @@ import {
 } from './grammar.ts';
 import {
   CONSOLIDATION_THRESHOLD,
+  DEFAULT_SNAP_RADIUS,
   FLAG_FROZEN,
   FLAG_PERMANENT,
   FLAG_WINNER,
+  MOTOR_FIRE_THRESHOLD,
+  OCTAVE,
   ROLE_INPUT_PORT,
   ROLE_MOTOR_PORT,
+  TRUST_MAX,
   WaveSoANetwork,
   maxLenForDepth,
   speedStrideForDepth,
@@ -277,7 +281,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
           <div class="org-window">
             <div class="org-titlebar">
               <span class="rgb-triad" aria-hidden="true"><span class="rgb-dot k" style="background:#000"></span></span>
-              <span class="title-pill"><span class="title-code">02B</span>MOIR&Eacute; BARCODE FIELD (z0&ndash;15)</span>
+              <span class="title-pill"><span class="title-code">02B</span>TERMINAL MOIR&Eacute; FIELD</span>
               <span class="title-stripes" aria-hidden="true"></span>
               <div class="btn-row">
                 <button type="button" class="retro-btn icon-only gal-style-btn is-black" data-style="lines" title="Radial Barcode Rays (Strongest Moiré)">${ICO.rays}</button>
@@ -287,10 +291,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
             </div>
             <div class="org-body">
               <div class="internal-canvas-wrap">
-                <canvas id="moireGalleryCanvas" width="512" height="512" aria-label="16-layer interlocking moiré circular barcode gallery"></canvas>
+                <canvas id="moireGalleryCanvas" width="512" height="512" aria-label="Individual terminal interlocking moiré circular barcode field"></canvas>
               </div>
               <div id="galleryReadout" class="mono-box" style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span id="galleryLayerTag" class="badge-tag badge-k">ALL z0–15</span>
+                <span id="galleryLayerTag" class="badge-tag badge-k">0 T</span>
                 <strong id="galleryWordVal">A</strong>
                 <span id="motorFireBadge" class="badge-tag badge-g">FIRE 0</span>
               </div>
@@ -524,9 +528,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               </div>
 
               <div class="slider-row">
-                <span title="Fan-in Snap Radius">SNAP R</span>
-                <input id="snapSlider" type="range" min="15" max="95" value="48" />
-                <span id="snapVal" class="badge-tag">0.048</span>
+                <span title="Fan-in Snap Radius (3/8 R)">SNAP R</span>
+                <input id="snapSlider" type="range" min="15" max="95" value="47" />
+                <span id="snapVal" class="badge-tag">0.047</span>
               </div>
               <div class="slider-row">
                 <span title="Growth per Tick">GROW/T</span>
@@ -621,7 +625,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     </div>
   `;
 
-  // Core instances (tuned defaults: snapRadius=0.048 for lifelike webs, growthPerTick=7)
+  // Core instances (Base-8 octave defaults: snapRadius=3/64 (3/8 R), growthPerTick=7)
   let maxCapacity = 524_288;
   let portLayout: PortLayout = 'circle';
   let board = new BitBoardEngine(256, 256, 8, 8);
@@ -629,7 +633,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     maxNodes: maxCapacity,
     portLayout,
     portCount: 16,
-    snapRadius: 0.048,
+    snapRadius: DEFAULT_SNAP_RADIUS,
     activeBudget: 6000,
     growthPerTick: 7,
     seed: 2026,
@@ -654,7 +658,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   let internalFusionMode: InternalFusionMode = 'weighted_maj';
   let internalViewMode: InternalViewMode = 'hybrid';
   let galleryBarcodeStyle: BarcodeStyle = 'lines';
-  let selectedGalleryZ: number | null = null;
+  let selectedGalleryTermId: number | null = null;
   let galleryHits: GalleryCellHit[] = [];
 
   const renderOpts: RenderOptions = {
@@ -743,8 +747,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     // 1. Synthesize Ground-Truth World Bit-Board
     board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
 
-    // 2. Step 500k-1M SoA Outward-Branching INHIBIT Network (Signal Fire vs Signal Content!)
-    lastStats = net.step(worldString);
+    // 2. Step 500k-1M SoA Outward-Branching INHIBIT Network (Axiom 7 Fire/Content + Axiom 9 Spatial Plasticity)
+    lastStats = net.step(worldString, board.chunkError);
     internalSnap = net.getInternalWorldSnapshot();
 
     // 3. Synthesize Layer-0 Motor Bit-Board & Compute Error + Pure INHIBIT Surprise
@@ -790,7 +794,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       internalSnap,
       galleryBarcodeStyle,
       nowSec,
-      selectedGalleryZ,
+      selectedGalleryTermId,
     );
   }
 
@@ -977,12 +981,17 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const layerTag = root.querySelector('#galleryLayerTag') as HTMLElement | null;
       const wordVal = root.querySelector('#galleryWordVal') as HTMLElement | null;
       if (layerTag && wordVal) {
-        if (selectedGalleryZ !== null) {
-          const L = internalSnap.layers[selectedGalleryZ];
-          layerTag.textContent = `z${selectedGalleryZ} (${L?.terminalCount ?? 0}n)`;
-          wordVal.textContent = L?.word || 'A';
-        } else {
-          layerTag.textContent = `ALL z0–15`;
+        if (selectedGalleryTermId !== null) {
+          const term = internalSnap.terminals.find((x) => x.id === selectedGalleryTermId);
+          if (term) {
+            layerTag.textContent = `T#${term.id} · z${term.z}`;
+            wordVal.textContent = term.word || 'A';
+          } else {
+            selectedGalleryTermId = null;
+          }
+        }
+        if (selectedGalleryTermId === null) {
+          layerTag.textContent = `${internalSnap.terminals.length} / ${fmtNum(internalSnap.totalTerminals)} T`;
           wordVal.textContent = internalSnap.masterWordGroup;
         }
       }
@@ -1186,12 +1195,14 @@ export function mountWaveCpuV2(root: HTMLElement): void {
             ? '<span class="badge-tag badge-g">WINNER</span>'
             : '<span class="badge-tag badge-b">ACTIVE</span>';
 
+      const rhoPct = Math.round(b.surpriseRatio * 100);
       readout.innerHTML = `
         <div class="trace-row"><strong>BR #${b.id} (z=${b.z})</strong>${status}</div>
         <div class="trace-row"><span>HEX (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
         <div class="trace-row"><span>WORD</span><strong>${b.outWord}</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
-        <div class="trace-row"><span>INH (A &amp; ~P)</span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${b.surpriseBits}b · T${b.trust}</strong></div>
+        <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
+        <div class="trace-row"><span>TRUST / ELIG</span><strong>T${b.trust}/${TRUST_MAX} · E${b.eligibility}/${OCTAVE}</strong></div>
         <div class="trace-row">
           <span>LOCK</span>
           <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
@@ -1218,6 +1229,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const roleName =
         t.role === ROLE_INPUT_PORT ? 'IN' : t.role === ROLE_MOTOR_PORT ? 'M0' : 'HUB';
       const dirLabel = t.dir > 0 ? '↑ z+1' : t.dir < 0 ? '↓ z-1' : 'PORT';
+      const firePct = Math.min(100, Math.round((t.fireCharge / MOTOR_FIRE_THRESHOLD) * 100));
 
       svg.innerHTML = `
         <circle cx="77" cy="112" r="36" fill="#000" />
@@ -1233,7 +1245,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         <div class="trace-row"><span>z / LEN</span><strong>z=${t.z} (${maxLenForDepth(t.z)})</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${t.presetPredWord}</strong></div>
         <div class="trace-row"><span>CONTENT</span><strong>${t.arrivingWord}</strong></div>
-        <div class="trace-row"><span>FIRE CHARGE</span><strong>${t.fireCharge}% (T${t.lastFireTick})</strong></div>
+        <div class="trace-row"><span>FIRE CHARGE</span><strong>${firePct}% (${t.fireCharge}/${MOTOR_FIRE_THRESHOLD} · T${t.lastFireTick})</strong></div>
         <div class="trace-row"><span>INH</span><strong style="color:${t.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${t.surpriseWord} (${t.surpriseBits}b)</strong></div>
       `;
     }
@@ -1368,16 +1380,20 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     const rect = moireGalleryCanvas.getBoundingClientRect();
     const x = ((ev.clientX - rect.left) / rect.width) * moireGalleryCanvas.width;
     const y = ((ev.clientY - rect.top) / rect.height) * moireGalleryCanvas.height;
-    let bestZ: number | null = null;
+    let bestTermId: number | null = null;
     let bestD = 9999;
     for (const c of galleryHits) {
       const d = Math.hypot(x - c.cx, y - c.cy);
       if (d <= c.r && d < bestD) {
         bestD = d;
-        bestZ = c.z;
+        bestTermId = c.terminalId;
       }
     }
-    selectedGalleryZ = selectedGalleryZ === bestZ ? null : bestZ;
+    selectedGalleryTermId = selectedGalleryTermId === bestTermId ? null : bestTermId;
+    if (selectedGalleryTermId !== null) {
+      renderOpts.selectedTerminalId = selectedGalleryTermId;
+      renderOpts.selectedBranchId = null;
+    }
     drawMindPage();
     updateUI();
   });

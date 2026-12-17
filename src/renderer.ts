@@ -218,6 +218,7 @@ export interface HitResult {
 }
 
 export interface GalleryCellHit {
+  terminalId: number;
   z: number;
   cx: number;
   cy: number;
@@ -877,13 +878,14 @@ export class WaveHybridRenderer {
   /**
    * Renders ALL 16 Live Layer Circular Barcodes (z = 0..15) arranged in a tightly packed
    * interlocking hexagonal lattice so overlapping radial gratings create a living optical moiré sheen!
+   * Every circle on the field is an individual live terminal (T#id), never a layer aggregate.
    */
   renderMoireBarcodeGallery(
     canvas: HTMLCanvasElement,
     snap: InternalWorldSnapshot,
     style: BarcodeStyle,
     phaseSec: number,
-    selectedLayerZ: number | null,
+    selectedTerminalId: number | null,
   ): GalleryCellHit[] {
     const ctx = canvas.getContext('2d');
     if (!ctx) return [];
@@ -893,11 +895,15 @@ export class WaveHybridRenderer {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, W, H);
 
-    const cols = 4;
-    const rows = 4;
-    // Deep interlocking hex-staggered overlap (outerR ~ 0.96 * cell) so adjacent radial gratings cross & shimmer with moiré sheen!
-    const cellW = W / (cols + 0.65);
-    const cellH = H / (rows + 0.55);
+    const terms = snap.terminals;
+    const count = terms.length;
+    if (count === 0) return [];
+
+    const cols = Math.max(4, Math.ceil(Math.sqrt(count)));
+    const rows = Math.max(1, Math.ceil(count / cols));
+    // Deep interlocking hex-staggered overlap so adjacent individual terminal barcodes weave a shimmering moiré sheen!
+    const cellW = W / (cols + 0.7);
+    const cellH = H / (rows + 0.65);
     const outerR = Math.min(cellW, cellH) * 0.96;
     const innerR = outerR * 0.28;
     const offsetX = (W - (cols - 0.5) * cellW) * 0.5;
@@ -905,45 +911,43 @@ export class WaveHybridRenderer {
 
     const hits: GalleryCellHit[] = [];
 
-    for (let z = 0; z < 16; z++) {
-      const row = Math.floor(z / cols);
-      const col = z % cols;
+    for (let i = 0; i < count; i++) {
+      const t = terms[i];
+      const row = Math.floor(i / cols);
+      const col = i % cols;
       const stagger = row % 2 === 1 ? cellW * 0.5 : 0;
       const cx = offsetX + col * cellW + stagger;
       const cy = offsetY + row * cellH;
-      const layer = snap.layers[z];
-      const hasActivity = Boolean(layer && layer.word);
-      const word = hasActivity ? layer.word : snap.masterWordGroup || 'ABC CBA';
+      const word = t.word || 'A';
       const dir = (row + col) % 2 === 0 ? 1 : -1;
 
-      hits.push({ z, cx, cy, r: Math.min(cellW, cellH) * 0.48, word });
+      hits.push({ terminalId: t.id, z: t.z, cx, cy, r: Math.min(cellW, cellH) * 0.48, word });
 
-      // Counter-drifting overlapping radial gratings generate luminous optical moiré beat-fringes!
+      // Counter-drifting overlapping individual terminal radial barcodes generate luminous optical moiré sheen!
       drawRadialBarcode(ctx, cx, cy, innerR, outerR, word, {
         style,
-        rotation: -Math.PI * 0.5 + dir * (phaseSec * 0.16 + z * 0.23),
+        rotation: -Math.PI * 0.5 + dir * (phaseSec * 0.14 + (t.id % 13) * 0.24),
         fillCenter: false,
         halo: false,
-        alpha: hasActivity ? 0.94 : 0.44,
+        alpha: t.active ? 0.95 : 0.48,
       });
 
-      // Tiny crisp center layer pip (z0..z15) & highlight ring if tapped
-      ctx.save();
-      if (selectedLayerZ === z) {
+      if (selectedTerminalId === t.id) {
+        ctx.save();
         ctx.beginPath();
-        ctx.arc(cx, cy, innerR * 0.88, 0, Math.PI * 2);
+        ctx.arc(cx, cy, Math.max(7, innerR * 0.95), 0, Math.PI * 2);
         ctx.fillStyle = '#FFFFFF';
         ctx.fill();
         ctx.strokeStyle = '#0000FF';
         ctx.lineWidth = 2;
         ctx.stroke();
+        ctx.fillStyle = '#0000FF';
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`#${t.id}`, cx, cy);
+        ctx.restore();
       }
-      ctx.fillStyle = selectedLayerZ === z ? '#0000FF' : hasActivity ? '#000000' : 'rgba(0,0,0,0.45)';
-      ctx.font = 'bold 9px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`z${z}`, cx, cy);
-      ctx.restore();
     }
 
     return hits;

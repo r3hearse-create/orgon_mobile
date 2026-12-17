@@ -495,6 +495,195 @@ export function surpriseMaskToPackedWord(surpriseMask: number): PackedWordGroup 
   return { lo, hi: 0, len: n };
 }
 
+export interface WordProfile {
+  wordCount: number;
+  letterCount: number;
+  uniqueCount: number;
+  maxSym: number;
+  minSym: number;
+  slope: number;
+  dupRatio: number; // dimensionless repetition mass in [0, 1)
+}
+
+/**
+ * Inspect a packed 64-bit full A..Z word-group into dimensionless structural ratios (Axiom 1 & 6).
+ */
+export function analyzeWordProfile(lo: number, hi: number, len: number): WordProfile {
+  const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+  let wordCount = 1;
+  let letterCount = 0;
+  let uniqueMask = 0;
+  let maxSym = 0;
+  let minSym = 25;
+  let slope = 0;
+  let prevSym = -1;
+
+  for (let i = 0; i < n; i++) {
+    const s = i < 6 ? (lo >>> (i * 5)) & 0x1f : (hi >>> ((i - 6) * 5)) & 0x1f;
+    if (s === SYM_SPACE) {
+      wordCount++;
+      prevSym = -1;
+    } else if (s < 26) {
+      letterCount++;
+      uniqueMask |= 1 << s;
+      if (s > maxSym) maxSym = s;
+      if (s < minSym) minSym = s;
+      if (prevSym >= 0) {
+        if (s > prevSym) slope++;
+        else if (s < prevSym) slope--;
+      }
+      prevSym = s;
+    }
+  }
+
+  if (letterCount === 0) {
+    return { wordCount: 1, letterCount: 1, uniqueCount: 1, maxSym: 0, minSym: 0, slope: 0, dupRatio: 0 };
+  }
+  const uniqueCount = Math.max(1, popcount32(uniqueMask >>> 0));
+  return {
+    wordCount,
+    letterCount,
+    uniqueCount,
+    maxSym,
+    minSym,
+    slope,
+    dupRatio: (letterCount - uniqueCount) / letterCount,
+  };
+}
+
+export interface RelativeSurprise {
+  excess: number; // A & ~P (unpredicted presence)
+  deficit: number; // P & ~A (missing prediction)
+  diffBits: number; // popcount(excess | deficit)
+  unionBits: number; // max(1, popcount(A | P))
+  ratio: number; // dimensionless rho_s in [0, 1]
+}
+
+/**
+ * Axiom 5: Pure Option B Dual-Channel INHIBIT with Dimensionless Relative Surprise Ratio rho_s in [0, 1].
+ * Eliminates arbitrary bit-count thresholds by normalizing against active union mass popcount(A | P).
+ */
+export function computeRelativeSurprise(arrMask: number, predMask: number): RelativeSurprise {
+  const excess = inhibit32(arrMask, predMask);
+  const deficit = inhibit32(predMask, arrMask);
+  const diffBits = popcount32((excess | deficit) >>> 0);
+  const unionBits = Math.max(1, popcount32((arrMask | predMask) >>> 0));
+  return {
+    excess,
+    deficit,
+    diffBits,
+    unionBits,
+    ratio: diffBits / unionBits,
+  };
+}
+
+export interface DirectedEdit {
+  action: 'append' | 'trim' | 'flip';
+  op?: Operator;
+}
+
+/**
+ * Axiom 6: Ratio-Directed Chiral Synthesis.
+ * Deterministically selects the chiral operator edit that closes the structural ratio gap
+ * between arriving word A and target prediction P (zero arbitrary random heuristics!).
+ */
+export function synthesizeDirectedOperator(
+  arrLo: number,
+  arrHi: number,
+  arrLen: number,
+  predLo: number,
+  predHi: number,
+  predLen: number,
+  excess: number,
+  deficit: number,
+): DirectedEdit {
+  const A = analyzeWordProfile(arrLo, arrHi, arrLen);
+  const P = analyzeWordProfile(predLo, predHi, predLen);
+
+  // 1. Missing spectral mode / word partition -> insert NEW word seed A
+  if (P.wordCount > A.wordCount) {
+    const lowDef = popcount32(deficit & 0x00ff);
+    const highDef = popcount32(deficit & 0xff00);
+    return { action: 'append', op: { op: OP_NEW, dir: lowDef > highDef ? DIR_L : DIR_R } };
+  }
+
+  // 2. Exact contour polarity inversion (e.g., ABC vs CBA) -> mirror via ROT(B)
+  if (A.slope * P.slope < 0 || (P.slope < 0 && A.slope === 0 && A.letterCount > 1)) {
+    return { action: 'append', op: { op: OP_ROT, dir: DIR_B } };
+  }
+
+  // 3. Target reaches higher positional base-8 letter than arriving word -> extend via APP
+  if (P.maxSym > A.maxSym) {
+    return { action: 'append', op: { op: OP_APP, dir: P.slope < 0 ? DIR_L : DIR_R } };
+  }
+
+  // 4. Same letter span, but target has greater proportional letter mass -> duplicate via DUP
+  if (P.letterCount > A.letterCount) {
+    const dir: OpDir = P.dupRatio >= 0.375 ? DIR_B : P.slope < 0 ? DIR_L : DIR_R; // 3/8 octal ratio
+    return { action: 'append', op: { op: OP_DUP, dir } };
+  }
+
+  // 5. Arriving word overshoots target length -> trim trailing operator
+  if (A.letterCount > P.letterCount) {
+    return { action: 'trim' };
+  }
+
+  // 6. Ratios match, phase offset only -> cyclic ROT toward deficit balance
+  const exLow = popcount32(excess & 0x00ff);
+  const defLow = popcount32(deficit & 0x00ff);
+  return { action: 'append', op: { op: OP_ROT, dir: exLow >= defLow ? DIR_L : DIR_R } };
+}
+
+/**
+ * Apply a DirectedEdit cleanly to a 64-bit packed 4-bit chiral genome (up to 12 ops).
+ */
+export function applyDirectedEditToGenome(
+  lo: number,
+  hi: number,
+  len: number,
+  edit: DirectedEdit,
+  maxOps = 12,
+): PackedGenome {
+  let nLo = lo >>> 0;
+  let nHi = hi >>> 0;
+  let nLen = Math.max(1, Math.min(maxOps, len));
+
+  if (edit.action === 'trim') {
+    if (nLen > 1) {
+      nLen--;
+      if (nLen < 8) nLo = (nLo & ~(0xf << (nLen * 4))) >>> 0;
+      else nHi = (nHi & ~(0xf << ((nLen - 8) * 4))) >>> 0;
+    }
+    return { lo: nLo, hi: nHi, len: nLen };
+  }
+
+  if (edit.action === 'append' && edit.op) {
+    const nib = ((edit.op.op & 3) << 2) | (edit.op.dir & 3);
+    if (nLen < maxOps) {
+      if (nLen < 8) nLo = ((nLo & ~(0xf << (nLen * 4))) | (nib << (nLen * 4))) >>> 0;
+      else nHi = ((nHi & ~(0xf << ((nLen - 8) * 4))) | (nib << ((nLen - 8) * 4))) >>> 0;
+      nLen++;
+    } else {
+      // Replace final operator slot when genome is at capacity
+      const idx = nLen - 1;
+      if (idx < 8) nLo = ((nLo & ~(0xf << (idx * 4))) | (nib << (idx * 4))) >>> 0;
+      else nHi = ((nHi & ~(0xf << ((idx - 8) * 4))) | (nib << ((idx - 8) * 4))) >>> 0;
+    }
+    return { lo: nLo, hi: nHi, len: nLen };
+  }
+
+  // Flip chirality (L <-> R) on final operator
+  const idx = nLen - 1;
+  const oldNib = idx < 8 ? (nLo >>> (idx * 4)) & 0xf : (nHi >>> ((idx - 8) * 4)) & 0xf;
+  const op = (oldNib >>> 2) & 3;
+  const oldDir = (oldNib & 3) || DIR_R;
+  const nextDir = oldDir === DIR_L ? DIR_R : oldDir === DIR_R ? DIR_L : DIR_R;
+  const nib = (op << 2) | nextDir;
+  if (idx < 8) nLo = ((nLo & ~(0xf << (idx * 4))) | (nib << (idx * 4))) >>> 0;
+  else nHi = ((nHi & ~(0xf << ((idx - 8) * 4))) | (nib << ((idx - 8) * 4))) >>> 0;
+  return { lo: nLo, hi: nHi, len: nLen };
+}
+
 /**
  * String-based chiral operator application across full A..Z.
  */

@@ -83,7 +83,7 @@ const manifest = {
   ],
 };
 
-const swJs = `const CACHE_NAME = 'orgon-mobile-v2.5-cache';
+const swJs = `const CACHE_NAME = 'orgon-mobile-v3.0-cache';
 const ASSETS = ['./', './index.html', './wave-cpu.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

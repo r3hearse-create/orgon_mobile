@@ -8,12 +8,14 @@
 
 import {
   MAX_PACKED_SYMS,
+  applyDirectedEditToGenome,
+  computeRelativeSurprise,
   evaluatePackedWordGroup,
   inhibit32,
   packGenome,
   packWordGroup,
-  popcount32,
   surpriseMaskToPackedWord,
+  synthesizeDirectedOperator,
   unpackWordGroup,
   type Operator,
 } from './grammar.ts';
@@ -28,10 +30,21 @@ export const FLAG_ALIVE = 1;
 export const FLAG_ACTIVE = 2;
 export const FLAG_WINNER = 4;
 export const FLAG_FROZEN = 8;
-export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators are locked against mutation/pruning!
+export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators locked against mutation/pruning!
 
-export const CONSOLIDATION_THRESHOLD = 100;
-export const MOTOR_FIRE_THRESHOLD = 100;
+// Dimensionless Base-8 Octave Axiom Constants (zero arbitrary variable units!)
+export const OCTAVE = 8;
+export const OCTAVE_SQ = 64; // 8^2
+export const RING_RADIUS = 1 / OCTAVE; // 0.125 of normalized canvas span
+export const DEFAULT_SNAP_RATIO = 3 / OCTAVE; // 3/8 of RING_RADIUS
+export const DEFAULT_SNAP_RADIUS = RING_RADIUS * DEFAULT_SNAP_RATIO; // 3/64 = 0.046875
+export const MAX_FAN_IN = OCTAVE; // 8 convergent branches per hub
+export const CONSOLIDATION_THRESHOLD = OCTAVE_SQ; // 64 (8^2 sustained resonant wins -> FLAG_PERMANENT)
+export const MOTOR_FIRE_THRESHOLD = OCTAVE_SQ; // 64 (8 * 8 fixed-point octave fire accumulator)
+export const TRUST_MAX = OCTAVE_SQ; // 64
+export const TRUST_INIT = OCTAVE_SQ >> 1; // 32 (1/2)
+export const TRUST_PRUNE = OCTAVE; // 8 (1/8)
+export const TRUST_PERM_FLOOR = 6 * OCTAVE; // 48 (3/4)
 
 export interface DepthProfileBin {
   z: number;
@@ -61,10 +74,26 @@ export interface MotorPortState {
   surpriseBits: number;
 }
 
+export interface TerminalBarcodeState {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  role: number;
+  word: string;
+  predWord: string;
+  surpriseBits: number;
+  fanIn: number;
+  lastHopTick: number;
+  active: boolean;
+}
+
 export interface InternalWorldSnapshot {
   tick: number;
   layers: LayerContentState[];
   motorPorts: MotorPortState[];
+  terminals: TerminalBarcodeState[];
+  totalTerminals: number;
   firedMask: number;
   totalMotorFires: number;
   masterWordGroup: string;
@@ -124,8 +153,10 @@ export interface InspectedBranch {
   outWord: string;
   outMask: number;
   surpriseBits: number;
-  trust: number;
-  consolidation: number; // 0..255 (>= 100 -> FLAG_PERMANENT long-term memory!)
+  surpriseRatio: number; // dimensionless rho_s in [0, 1]
+  trust: number; // 0..64 (OCTAVE_SQ)
+  consolidation: number; // 0..64 (>= 64 = 8^2 -> FLAG_PERMANENT long-term memory!)
+  eligibility: number; // 0..8 (OCTAVE multi-hop eligibility trace)
   flags: number;
   pulse: number;
   angle: number;
@@ -189,7 +220,7 @@ export class WaveSoANetwork {
   readonly termFirstOut: Int32Array; // O(1) outgoing wavefront fan-out linked list
   readonly termNextInCell: Int32Array; // spatial hash list for growth snap only
   readonly termLastHopTick: Uint32Array; // exact tick when last live signal arrived
-  readonly termFireCharge: Uint16Array; // accumulated signal fire energy (triggers motor execution >= 100)
+  readonly termFireCharge: Uint16Array; // accumulated signal fire energy (triggers motor execution >= 64)
   readonly termFiredTick: Uint32Array; // exact tick when this terminal last fired its motor pulse
 
   // --- Structure-of-Arrays: Branches ---
@@ -205,8 +236,10 @@ export class WaveSoANetwork {
   readonly brOutLen: Uint8Array;
   readonly brOutMask: Uint32Array;
   readonly brSurpriseBits: Uint8Array;
-  readonly brTrust: Uint8Array;
-  readonly brConsolidation: Uint8Array; // 0..255 long-term myelination counter
+  readonly brSurpriseRatio: Uint8Array; // 0..64 fixed-point octave encoding of rho_s in [0, 1]
+  readonly brTrust: Uint8Array; // 0..64 (OCTAVE_SQ)
+  readonly brConsolidation: Uint8Array; // 0..64 (8^2 sustained resonant wins -> FLAG_PERMANENT)
+  readonly brEligibility: Uint8Array; // 0..8 (Axiom 8 multi-hop eligibility trace)
   readonly brFlags: Uint8Array;
   readonly brZ: Uint8Array;
   readonly brPulse: Uint8Array; // live visual signal pulse (255 on firing, decays smoothly)
@@ -248,6 +281,7 @@ export class WaveSoANetwork {
   private lastMotorWord = 'A';
   private lastDeepestWord = 'A';
   private lastAvgSurprise = 0.5;
+  private lastChunkError: Float32Array | null = null;
   private depthTermCounts = new Uint32Array(16);
   private depthSurpriseSum = new Float32Array(16);
   private depthSurpriseN = new Uint32Array(16);
@@ -258,10 +292,10 @@ export class WaveSoANetwork {
   constructor(config: SoANetworkConfig = {}) {
     this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
     this.portLayout = config.portLayout ?? 'circle';
-    this.snapRadius = config.snapRadius ?? 0.048;
+    this.snapRadius = config.snapRadius ?? DEFAULT_SNAP_RADIUS;
     this.activeBudget = config.activeBudget ?? 6000;
-    this.growthPerTick = config.growthPerTick ?? 7;
-    this.pruneThreshold = config.pruneThreshold ?? 24;
+    this.growthPerTick = config.growthPerTick ?? OCTAVE - 1; // +7 sprouts/tick (within 1 octave)
+    this.pruneThreshold = Math.min(TRUST_INIT - OCTAVE, config.pruneThreshold ?? TRUST_PRUNE);
     this.rng = createRng(config.seed ?? 2026);
 
     const N = this.maxNodes;
@@ -310,8 +344,10 @@ export class WaveSoANetwork {
     this.brOutLen = new Uint8Array(N);
     this.brOutMask = new Uint32Array(N);
     this.brSurpriseBits = new Uint8Array(N);
+    this.brSurpriseRatio = new Uint8Array(N);
     this.brTrust = new Uint8Array(N);
     this.brConsolidation = new Uint8Array(N);
+    this.brEligibility = new Uint8Array(N);
     this.brFlags = new Uint8Array(N);
     this.brZ = new Uint8Array(N);
     this.brPulse = new Uint8Array(N);
@@ -360,7 +396,7 @@ export class WaveSoANetwork {
         while (tid !== -1 && hops < 24) {
           if (
             tid !== excludeId &&
-            this.termFanIn[tid] < 8 &&
+            this.termFanIn[tid] < MAX_FAN_IN &&
             Math.abs(this.termZ[tid] - z) <= 2
           ) {
             const ddx = this.termX[tid] - x;
@@ -446,8 +482,11 @@ export class WaveSoANetwork {
     this.brOutHi[id] = outHi >>> 0;
     this.brOutLen[id] = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
     this.brOutMask[id] = outMask >>> 0;
-    this.brSurpriseBits[id] = 8;
-    this.brTrust[id] = 100;
+    this.brSurpriseBits[id] = OCTAVE;
+    this.brSurpriseRatio[id] = OCTAVE_SQ >> 1; // 0.5 neutral initial surprise ratio
+    this.brTrust[id] = TRUST_INIT; // 32 (1/2 of OCTAVE_SQ)
+    this.brConsolidation[id] = 0;
+    this.brEligibility[id] = 0;
     this.brFlags[id] = FLAG_ALIVE | FLAG_ACTIVE;
     this.brPulse[id] = 180;
 
@@ -513,7 +552,7 @@ export class WaveSoANetwork {
     evaluatePackedWordGroup(seedPacked.lo, seedPacked.hi, seedPacked.len, 0, 0, 0, 4, _evalOut);
 
     if (this.portLayout === 'circle') {
-      const rInner = 0.125;
+      const rInner = RING_RADIUS; // 1/8 of canvas span
       for (let i = 0; i < portCount; i++) {
         const angle = (i / portCount) * Math.PI * 2 - Math.PI / 2;
         const x = 0.5 + Math.cos(angle) * rInner;
@@ -575,37 +614,16 @@ export class WaveSoANetwork {
     return { lo, hi, len: count };
   }
 
-  private mutatePackedGenome(lo: number, hi: number, len: number): { lo: number; hi: number; len: number } {
-    const n = Math.max(1, Math.min(12, len));
-    let nLo = lo >>> 0;
-    let nHi = hi >>> 0;
-    let nLen = n;
-
-    const roll = this.rng();
-    if (roll < 0.5) {
-      const idx = (this.rng() * n) | 0;
-      const op = (this.rng() * 4) | 0;
-      const dir = 1 + ((this.rng() * 3) | 0);
-      const nib = (op << 2) | dir;
-      if (idx < 8) {
-        const shift = idx * 4;
-        nLo = ((nLo & ~(0xf << shift)) | (nib << shift)) >>> 0;
-      } else {
-        const shift = (idx - 8) * 4;
-        nHi = ((nHi & ~(0xf << shift)) | (nib << shift)) >>> 0;
-      }
-    } else if (roll < 0.8 && nLen < 12) {
-      const op = (this.rng() * 4) | 0;
-      const dir = 1 + ((this.rng() * 3) | 0);
-      const nib = (op << 2) | dir;
-      if (nLen < 8) nLo = (nLo | (nib << (nLen * 4))) >>> 0;
-      else nHi = (nHi | (nib << ((nLen - 8) * 4))) >>> 0;
-      nLen++;
-    } else if (nLen > 1) {
-      nLen--;
-    }
-
-    return { lo: nLo, hi: nHi, len: nLen };
+  /**
+   * Axiom 9: Sample the 8x8 2D Bit-Board spatial error density at normalized terminal coordinates (x, y).
+   * Returns a dimensionless ratio in [0, 1] (0.5 neutral when no spatial map is attached).
+   */
+  private getSpatialError(x: number, y: number): number {
+    const chunks = this.lastChunkError;
+    if (!chunks || chunks.length < 64) return 0.5;
+    const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+    const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+    return chunks[cy * 8 + cx];
   }
 
   private sproutOutwardBranch(
@@ -626,22 +644,24 @@ export class WaveSoANetwork {
     const nextZ =
       pRole === ROLE_INPUT_PORT
         ? 0
-        : Math.max(0, Math.min(15, pZ + (pDir !== 0 ? pDir : this.rng() < 0.72 ? 1 : -1)));
+        : Math.max(0, Math.min(15, pZ + (pDir !== 0 ? pDir : this.rng() < 0.75 ? 1 : -1)));
 
-    const spread = (this.rng() - 0.5) * 0.92;
+    const spread = (this.rng() - 0.5) * (Math.PI / 3.5);
     let angle = pAngle + spread;
     if (this.portLayout === 'circle') {
       const distCenter = Math.hypot(px - 0.5, py - 0.5);
-      if (distCenter > 0.45) {
-        angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? 1.25 : -1.25);
+      if (distCenter > 0.5 - RING_RADIUS * 0.375) {
+        angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI * 0.375 : -Math.PI * 0.375);
       }
-    } else if (py < 0.08) {
-      angle = (this.rng() - 0.5) * Math.PI * 0.6;
+    } else if (py < RING_RADIUS * 0.625) {
+      angle = (this.rng() - 0.5) * Math.PI * 0.625;
     }
 
-    const stepDist = 0.022 + this.rng() * 0.036 * (1 - nextZ * 0.03);
-    const nx = Math.max(0.03, Math.min(0.97, px + Math.cos(angle) * stepDist));
-    const ny = Math.max(0.03, Math.min(0.97, py + Math.sin(angle) * stepDist));
+    // Axiom 4: Dimensionless step length scaled strictly by RING_RADIUS (1/8) and depth octave (1 - z/32)
+    const baseStep = RING_RADIUS * 0.25; // 1/32 of canvas span
+    const stepDist = baseStep * (0.75 + this.rng() * (1 - nextZ / 32));
+    const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
+    const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
 
     const seedLo =
       pRole === ROLE_INPUT_PORT
@@ -657,7 +677,7 @@ export class WaveSoANetwork {
     evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
 
     let dstId = -1;
-    if (nextZ === 0 && pDir < 0 && this.motorPortIds.length > 0 && this.rng() < 0.42) {
+    if (nextZ === 0 && pDir < 0 && this.motorPortIds.length > 0 && this.rng() < 3 / OCTAVE) {
       let bestM = this.motorPortIds[0];
       let bestD = 999;
       for (let i = 0; i < this.motorPortIds.length; i++) {
@@ -710,13 +730,29 @@ export class WaveSoANetwork {
     const wp = packWordGroup(worldString);
     let added = 0;
     const limit = Math.min(count, this.maxNodes - this.branchCount);
+    const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
+
+    const pickCandidate = (): number => {
+      if (this.termCount < 48 || this.rng() < 2 / OCTAVE) {
+        return this.inputPortIds[(this.rng() * this.inputPortIds.length) | 0];
+      }
+      const windowStart = Math.max(0, this.termCount - 4096);
+      return windowStart + ((this.rng() * (this.termCount - windowStart)) | 0);
+    };
+
     for (let i = 0; i < limit; i++) {
-      let parentId: number;
-      if (this.termCount < 48 || this.rng() < 0.22) {
-        parentId = this.inputPortIds[(this.rng() * this.inputPortIds.length) | 0];
-      } else {
-        const windowStart = Math.max(0, this.termCount - 4096);
-        parentId = windowStart + ((this.rng() * (this.termCount - windowStart)) | 0);
+      let parentId = pickCandidate();
+      // Axiom 9: Closed-loop Bit-Board spatial plasticity prefers sprouting in high-error quadrants!
+      if (hasSpatialMap) {
+        const altId = pickCandidate();
+        const errA = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
+        const errB = this.getSpatialError(this.termX[altId], this.termY[altId]);
+        if (errB > errA) parentId = altId;
+        const chosenErr = Math.max(errA, errB);
+        // Calm locked spatial regions (< 1/8 error) skip sprouting 7/8 of the time during organic ticking
+        if (count <= OCTAVE && chosenErr < 1 / OCTAVE && this.rng() >= 1 / OCTAVE) {
+          continue;
+        }
       }
       const bId = this.sproutOutwardBranch(parentId, wp.lo, wp.hi, wp.len);
       if (bId >= 0) added++;
@@ -758,18 +794,24 @@ export class WaveSoANetwork {
    *    and deliver to dst terminal!
    * 5. Enqueue dst terminal's outgoing branches into waveNext for Hop t+1 (respecting depth speed gradient!).
    */
-  step(worldString: string): NetworkStats {
+  step(worldString: string, spatialChunkError?: Float32Array | null): NetworkStats {
     this.tick++;
     const stamp = this.tick;
+    if (spatialChunkError !== undefined) {
+      this.lastChunkError = spatialChunkError;
+    }
+
     const wp = packWordGroup(worldString);
     evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, 0, 0, 0, MAX_PACKED_SYMS, _evalOut);
     const worldMask = _evalOut.mask;
 
-    // Decay pulses on last tick's active branches
+    // Decay visual pulses & Axiom 8 eligibility traces on last tick's active branches
     for (let i = 0; i < this.activeBranchCount; i++) {
       const bId = this.activeBranchIds[i];
       const p = this.brPulse[bId];
       this.brPulse[bId] = p > 48 ? p - 48 : 0;
+      const elig = this.brEligibility[bId];
+      if (elig > 0) this.brEligibility[bId] = elig - 1;
     }
 
     // 1. Anchor aligned Input & Motor Ports to newly arrived World[t]
@@ -795,12 +837,12 @@ export class WaveSoANetwork {
       this.termPredMask[mid] = worldMask;
     }
 
-    // 2. Organic outward budding
+    // 2. Organic outward budding (Axiom 4 & 9: calm octave budget steered by spatial Bit-Board error)
     if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
       this.growBurst(this.growthPerTick, worldString);
     }
 
-    // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (separate from signal content!)
+    // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (Axiom 7: base-8 octave fire)
     let activeCount = 0;
     let surpriseSum = 0;
     let frozenCount = 0;
@@ -814,6 +856,7 @@ export class WaveSoANetwork {
     let bestFiredSurprise = 99;
     let bestAnyMotorId = this.motorPortIds[0] ?? 0;
     let bestAnySurprise = 99;
+    let motorResonanceCredit = 0; // +1 for harmonic motor fire (rho_s <= 1/8), -1 for antiphase fire (rho_s > 1/2)
 
     const touchedMotorBranches = new Set<number>();
     for (let i = 0; i < this.motorPortIds.length; i++) {
@@ -822,13 +865,13 @@ export class WaveSoANetwork {
       let chargeGain = 0;
       while (bId !== -1 && activeCount < this.activeBranchIds.length) {
         touchedMotorBranches.add(bId);
-        const sBits = this.scoreBranchReceiptInhibit(bId, worldMask);
-        surpriseSum += sBits / 32;
+        const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask);
+        surpriseSum += relRatio;
         if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
         this.brPulse[bId] = 255;
         this.activeBranchIds[activeCount++] = bId;
-        // Signal FIRE accumulates from arriving energy; resonant (low-surprise) signals charge faster!
-        chargeGain += Math.max(5, 22 - sBits * 2);
+        // Axiom 7: Signal FIRE accumulates resonance energy proportional to (1 - rho_s) on octave scale
+        chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
         bId = this.brNextIn[bId];
       }
       this.resolveConvergentTerminal(mId);
@@ -842,16 +885,26 @@ export class WaveSoANetwork {
       this.commitWinningPrediction(mId);
       this.termLastHopTick[mId] = stamp;
 
-      // Leaky integrate-and-fire motor trigger
-      const nextCharge = Math.min(250, Math.floor(this.termFireCharge[mId] * 0.84) + Math.min(85, chargeGain));
+      // Axiom 7: Base-8 leaky integrate-and-fire trigger (7/8 retention, threshold = 64 = 8*8)
+      const leaked = (this.termFireCharge[mId] * (OCTAVE - 1)) >> 3;
+      const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
       if (nextCharge >= MOTOR_FIRE_THRESHOLD) {
         this.termFireCharge[mId] = nextCharge - MOTOR_FIRE_THRESHOLD;
         this.termFiredTick[mId] = stamp;
         this.motorFiredMask |= 1 << i;
         this.totalMotorFires++;
-        if (this.termSurpriseBits[mId] < bestFiredSurprise) {
-          bestFiredSurprise = this.termSurpriseBits[mId];
+
+        const mSurprise = this.termSurpriseBits[mId];
+        if (mSurprise < bestFiredSurprise) {
+          bestFiredSurprise = mSurprise;
           bestFiredMotorId = mId;
+        }
+        // Check motor port's relative resonance ratio to drive Axiom 8 multi-hop eligibility credit
+        const bestIn = this.findWinnerBranch(mId);
+        if (bestIn !== -1) {
+          const rFixed = this.brSurpriseRatio[bestIn];
+          if (rFixed <= OCTAVE) motorResonanceCredit = 1; // rho_s <= 1/8 harmonic lock!
+          else if (rFixed > OCTAVE_SQ >> 1 && motorResonanceCredit === 0) motorResonanceCredit = -1;
         }
       } else {
         this.termFireCharge[mId] = nextCharge;
@@ -878,18 +931,18 @@ export class WaveSoANetwork {
 
       const z = this.brZ[bId];
       const stride = speedStrideForDepth(z);
-      // Continuous Depth Speed Gradient: slower deep branches hold the signal until their stride tick!
+      // Axiom 3: Continuous Octave Speed Gradient: slower deep branches hold the signal until their stride tick!
       if (this.tick % stride !== 0) {
         if (deferredNext.length < budget) deferredNext.push(bId);
         continue;
       }
 
       const dstId = this.brDst[bId];
-      // (a) Score previous receipt against dst's preset prediction
-      const sBits = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
-      surpriseSum += sBits / 32;
+      // (a) Score previous receipt against dst's preset prediction using dimensionless relative surprise rho_s
+      const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
+      surpriseSum += relRatio;
       if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
-      this.depthSurpriseSum[z] += sBits / 32;
+      this.depthSurpriseSum[z] += relRatio;
       this.depthSurpriseN[z]++;
 
       // (b) Transform live signal currently sitting at src terminal through bId's 4-bit chiral operators!
@@ -926,6 +979,29 @@ export class WaveSoANetwork {
       this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
     }
 
+    // 6. Axiom 8: Broadcast Multi-Hop Eligibility Credit across recently winning upstream pathways!
+    if (motorResonanceCredit !== 0) {
+      for (let i = 0; i < activeCount; i++) {
+        const bId = this.activeBranchIds[i];
+        const elig = this.brEligibility[bId];
+        if (elig === 0) continue;
+        const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
+        if (motorResonanceCredit > 0) {
+          const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+          this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
+          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
+          this.brConsolidation[bId] = nextCons;
+          if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+            this.brFlags[bId] |= FLAG_PERMANENT;
+            this.permanentBranches++;
+          }
+        } else if (!isPerm) {
+          if (this.brTrust[bId] > 1) this.brTrust[bId]--;
+          if (this.brConsolidation[bId] > 0) this.brConsolidation[bId]--;
+        }
+      }
+    }
+
     // Swap wavefront buffers for tick t+1
     const tmp = this.waveCur;
     this.waveCur = this.waveNext;
@@ -959,26 +1035,40 @@ export class WaveSoANetwork {
     return this.getStats();
   }
 
-  private scoreBranchReceiptInhibit(bId: number, targetMask: number): number {
-    const arrMask = this.brOutMask[bId];
-    const inhExcess = inhibit32(arrMask, targetMask);
-    const inhDeficit = inhibit32(targetMask, arrMask);
-    const surpriseBits = popcount32((inhExcess | inhDeficit) >>> 0);
+  private findWinnerBranch(tId: number): number {
+    let cur = this.termFirstIn[tId];
+    let hops = 0;
+    while (cur !== -1 && hops < 32) {
+      if (this.brFlags[cur] & FLAG_WINNER) return cur;
+      cur = this.brNextIn[cur];
+      hops++;
+    }
+    return this.termFirstIn[tId];
+  }
 
-    this.brSurpriseBits[bId] = surpriseBits;
+  /**
+   * Axiom 5: Score arriving branch against target using Pure INHIBIT dual-channel Relative Surprise rho_s in [0, 1].
+   */
+  private scoreBranchReceiptInhibit(bId: number, targetMask: number): number {
+    const rel = computeRelativeSurprise(this.brOutMask[bId], targetMask);
+    const ratioFixed = Math.min(OCTAVE_SQ, Math.round(rel.ratio * OCTAVE_SQ));
+
+    this.brSurpriseBits[bId] = rel.diffBits;
+    this.brSurpriseRatio[bId] = ratioFixed;
     this.brFlags[bId] |= FLAG_ACTIVE;
 
-    if (surpriseBits === 0) {
-      this.brTrust[bId] = Math.min(255, this.brTrust[bId] + 18);
+    if (rel.diffBits === 0) {
+      this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
       this.brFlags[bId] |= FLAG_FROZEN;
-    } else if (surpriseBits <= 2) {
-      this.brTrust[bId] = Math.min(255, this.brTrust[bId] + 8);
+    } else if (ratioFixed <= OCTAVE) {
+      // Harmonic match (rho_s <= 1/8)
+      this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + (OCTAVE >> 1));
       this.brFlags[bId] &= ~FLAG_FROZEN;
     } else {
       this.brFlags[bId] &= ~FLAG_FROZEN;
     }
 
-    return surpriseBits;
+    return rel.ratio;
   }
 
   /**
@@ -1012,28 +1102,58 @@ export class WaveSoANetwork {
     this.brOutMask[bId] = _evalOut.mask;
   }
 
+  /**
+   * Axiom 5 (2-Input Combinational Hub Composition):
+   * - When locked (rho_s <= 1/8) or single-input, commit winning branch cleanly (winner-take-all).
+   * - At convergent interior hubs (fanIn >= 2) where top-2 incoming branches disagree under high surprise,
+   *   compose their live signals through cross-branch INHIBIT(A1, A2) for true non-linear boolean composition!
+   */
   private commitWinningPrediction(tId: number): void {
     let cur = this.termFirstIn[tId];
-    let bestId = cur;
+    let bestId = -1;
+    let secondId = -1;
     let bestTrust = -1;
+    let secondTrust = -1;
     let hops = 0;
+
     while (cur !== -1 && hops < 32) {
-      if (this.brFlags[cur] & FLAG_WINNER) {
+      const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
+      const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
+      if (tr > bestTrust) {
+        secondTrust = bestTrust;
+        secondId = bestId;
+        bestTrust = tr;
         bestId = cur;
-        break;
-      }
-      if (this.brTrust[cur] > bestTrust) {
-        bestTrust = this.brTrust[cur];
-        bestId = cur;
+      } else if (tr > secondTrust) {
+        secondTrust = tr;
+        secondId = cur;
       }
       cur = this.brNextIn[cur];
       hops++;
     }
-    if (bestId !== -1) {
-      this.termArrLo[tId] = this.brOutLo[bestId];
-      this.termArrHi[tId] = this.brOutHi[bestId];
-      this.termArrLen[tId] = this.brOutLen[bestId];
+
+    if (bestId === -1) return;
+
+    // 2-input cross-branch INHIBIT composition when convergent interior hub is NOT yet harmonically locked
+    if (
+      this.termRole[tId] === ROLE_CRYSTALLIZED &&
+      secondId !== -1 &&
+      this.brSurpriseRatio[bestId] > OCTAVE &&
+      this.brOutMask[bestId] !== this.brOutMask[secondId]
+    ) {
+      const compMask = inhibit32(this.brOutMask[bestId], this.brOutMask[secondId]);
+      if (compMask !== 0) {
+        const compWord = surpriseMaskToPackedWord(compMask);
+        this.termArrLo[tId] = compWord.lo;
+        this.termArrHi[tId] = compWord.hi;
+        this.termArrLen[tId] = compWord.len;
+        return;
+      }
     }
+
+    this.termArrLo[tId] = this.brOutLo[bestId];
+    this.termArrHi[tId] = this.brOutHi[bestId];
+    this.termArrLen[tId] = this.brOutLen[bestId];
   }
 
   private resolveConvergentTerminal(tId: number): void {
@@ -1041,15 +1161,18 @@ export class WaveSoANetwork {
     if (bId === -1) return;
 
     let bestId = bId;
+    let bestRatio = this.brSurpriseRatio[bId];
     let bestErr = this.brSurpriseBits[bId];
     let bestTrust = this.brTrust[bId];
 
     let cur = bId;
     let hops = 0;
     while (cur !== -1 && hops < 32) {
+      const rFixed = this.brSurpriseRatio[cur];
       const err = this.brSurpriseBits[cur];
       const tr = this.brTrust[cur];
-      if (err < bestErr || (err === bestErr && tr > bestTrust)) {
+      if (rFixed < bestRatio || (rFixed === bestRatio && tr > bestTrust)) {
+        bestRatio = rFixed;
         bestErr = err;
         bestTrust = tr;
         bestId = cur;
@@ -1058,30 +1181,23 @@ export class WaveSoANetwork {
       hops++;
     }
 
-    this.termSurpriseMask[tId] =
-      this.termDir[tId] >= 0
-        ? inhibit32(this.brOutMask[bestId], this.termPredMask[tId])
-        : inhibit32(this.termPredMask[tId], this.brOutMask[bestId]);
+    const targetMask = this.termPredMask[tId];
+    const bestExcess = inhibit32(this.brOutMask[bestId], targetMask);
+    const bestDeficit = inhibit32(targetMask, this.brOutMask[bestId]);
+
+    this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
     this.termSurpriseBits[tId] = bestErr;
 
-    // Closed-loop deep credit: Motor Port prediction lock rewards upstream feeder hub!
-    if (this.termRole[tId] === ROLE_MOTOR_PORT) {
-      const srcId = this.brSrc[bestId];
-      if (this.termRole[srcId] === ROLE_CRYSTALLIZED) {
-        let up = this.termFirstIn[srcId];
-        let uHops = 0;
-        while (up !== -1 && uHops < 16) {
-          if (this.brFlags[up] & FLAG_WINNER) {
-            if (bestErr <= 3) this.brTrust[up] = Math.min(255, this.brTrust[up] + 12);
-            else if (bestErr >= 8) this.brTrust[up] = Math.max(0, this.brTrust[up] - 8);
-            break;
-          }
-          up = this.brNextIn[up];
-          uHops++;
-        }
-      }
-    } else if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestErr >= 6 && (this.tick & 7) === 0) {
-      // Adaptive re-crystallization so live terminal predictions evolve dynamically as signals change
+    // Axiom 9: Check 2D Moiré Bit-Board spatial error at this terminal for local plasticity gain
+    const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
+    const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+
+    // Adaptive re-crystallization of interior hub prediction under persistent high surprise (rho_s > 3/8)
+    if (
+      this.termRole[tId] === ROLE_CRYSTALLIZED &&
+      bestRatio > 3 * OCTAVE &&
+      (this.tick & (OCTAVE - 1)) === 0
+    ) {
       this.termPredLo[tId] = this.brOutLo[bestId];
       this.termPredHi[tId] = this.brOutHi[bestId];
       this.termPredLen[tId] = this.brOutLen[bestId];
@@ -1095,45 +1211,65 @@ export class WaveSoANetwork {
 
       if (cur === bestId) {
         this.brFlags[cur] |= FLAG_WINNER;
-        if (bestErr <= 4) {
-          this.brTrust[cur] = Math.min(255, this.brTrust[cur] + 10);
-          // Myelinate / consolidate consistently accurate branches into permanent long-term memory!
-          const gain = bestErr === 0 ? 18 : 10;
-          const nextCons = Math.min(255, this.brConsolidation[cur] + gain);
+        // Axiom 8: Refresh multi-hop eligibility trace to 1 octave (8 ticks) on winning arrival!
+        this.brEligibility[cur] = OCTAVE;
+
+        if (bestRatio <= OCTAVE) {
+          // Harmonic match (rho_s <= 1/8): strengthen trust & accumulate squared-octave myelination (8^2 = 64)
+          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + (OCTAVE >> 1));
+          const gain = (bestErr === 0 ? OCTAVE : OCTAVE >> 1) + spatialLockedBonus;
+          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
           this.brConsolidation[cur] = nextCons;
           if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
             this.brFlags[cur] |= FLAG_PERMANENT;
             this.permanentBranches++;
           }
         } else if (!isPerm) {
-          this.brTrust[cur] = Math.max(20, this.brTrust[cur] - 3);
+          this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 2);
           if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
         }
       } else {
         this.brFlags[cur] &= ~FLAG_WINNER;
         if (isPerm) {
-          // Permanent long-term memory branches NEVER mutate or get pruned on transient novel stimuli!
-          this.brTrust[cur] = Math.max(120, this.brTrust[cur]);
+          // Axiom 8: Permanent long-term memory branches NEVER mutate or prune under novel stimuli!
+          this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
         } else {
-          const delta = this.brSurpriseBits[cur] - bestErr;
-          if (delta > 0) {
-            this.brTrust[cur] = Math.max(0, this.brTrust[cur] - Math.min(24, 6 + delta * 2));
+          const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
+          if (deltaRatio > 0) {
+            // Dimensionless trust decay proportional to excess relative surprise ratio
+            const decay = Math.max(2, Math.min(OCTAVE * 2, Math.ceil(deltaRatio / 4)));
+            this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
             if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
           }
           if (this.brTrust[cur] <= this.pruneThreshold) {
-            const nextG =
-              this.rng() < 0.78
-                ? this.mutatePackedGenome(
-                    this.brGenomeLo[bestId],
-                    this.brGenomeHi[bestId],
-                    this.brGenomeLen[bestId],
-                  )
-                : this.randomChiralGenome(2 + ((this.rng() * 5) | 0));
+            // Axiom 6: Ratio-Directed Chiral Synthesis (7/8 directed structural edit, 1/8 novelty floor)
+            let nextG: { lo: number; hi: number; len: number };
+            if (this.rng() >= 1 / OCTAVE) {
+              const edit = synthesizeDirectedOperator(
+                this.brOutLo[bestId],
+                this.brOutHi[bestId],
+                this.brOutLen[bestId],
+                this.termPredLo[tId],
+                this.termPredHi[tId],
+                this.termPredLen[tId],
+                bestExcess,
+                bestDeficit,
+              );
+              nextG = applyDirectedEditToGenome(
+                this.brGenomeLo[bestId],
+                this.brGenomeHi[bestId],
+                this.brGenomeLen[bestId],
+                edit,
+              );
+            } else {
+              nextG = this.randomChiralGenome(2 + ((this.rng() * 4) | 0));
+            }
             this.brGenomeLo[cur] = nextG.lo;
             this.brGenomeHi[cur] = nextG.hi;
             this.brGenomeLen[cur] = nextG.len;
-            this.brTrust[cur] = 86;
+            this.brTrust[cur] = TRUST_INIT;
             this.brConsolidation[cur] = 0;
+            this.brEligibility[cur] = 0;
             this.prunedCount++;
           }
         }
@@ -1242,8 +1378,10 @@ export class WaveSoANetwork {
       outWord: unpackWordGroup(this.brOutLo[id], this.brOutHi[id], this.brOutLen[id]),
       outMask: this.brOutMask[id],
       surpriseBits: this.brSurpriseBits[id],
+      surpriseRatio: this.brSurpriseRatio[id] / OCTAVE_SQ,
       trust: this.brTrust[id],
       consolidation: this.brConsolidation[id],
+      eligibility: this.brEligibility[id],
       flags: this.brFlags[id],
       pulse: this.brPulse[id],
       angle: this.termAngle[this.brDst[id]],
@@ -1264,11 +1402,11 @@ export class WaveSoANetwork {
     if (locked && !wasPerm) {
       this.brFlags[id] |= FLAG_PERMANENT;
       this.brConsolidation[id] = Math.max(CONSOLIDATION_THRESHOLD, this.brConsolidation[id]);
-      this.brTrust[id] = Math.max(180, this.brTrust[id]);
+      this.brTrust[id] = Math.max(TRUST_PERM_FLOOR, this.brTrust[id]);
       this.permanentBranches++;
     } else if (!locked && wasPerm) {
       this.brFlags[id] &= ~FLAG_PERMANENT;
-      this.brConsolidation[id] = 40;
+      this.brConsolidation[id] = OCTAVE_SQ >> 2;
       this.permanentBranches = Math.max(0, this.permanentBranches - 1);
     }
   }
@@ -1290,7 +1428,7 @@ export class WaveSoANetwork {
    * Read the AI's unified Internal World across all 16 depth layers (z=0..15)
    * and all Motor Ports (separating Signal Fire charge from Signal Content words).
    */
-  getInternalWorldSnapshot(): InternalWorldSnapshot {
+  getInternalWorldSnapshot(maxTerminals = 49): InternalWorldSnapshot {
     const layers: LayerContentState[] = [];
     let maxAct = 1;
     for (let z = 0; z < 16; z++) {
@@ -1356,10 +1494,55 @@ export class WaveSoANetwork {
       });
     }
 
+    // Collect individual terminals stably by ID (aligned ports + crystallized terminals across the graph)
+    // so each individual terminal renders as its own fluctuating circular barcode on the Moiré Field!
+    const cap = Math.max(1, Math.min(maxTerminals, this.termCount));
+    const portEnd = Math.min(this.termCount, this.inputPortIds.length + this.motorPortIds.length);
+    const chosenIds: number[] = [];
+    for (let id = 0; id < portEnd && chosenIds.length < cap; id++) {
+      chosenIds.push(id);
+    }
+    const rem = cap - chosenIds.length;
+    const crystTotal = Math.max(0, this.termCount - portEnd);
+    if (rem > 0 && crystTotal > 0) {
+      if (crystTotal <= rem) {
+        for (let id = portEnd; id < this.termCount; id++) chosenIds.push(id);
+      } else {
+        const stride = crystTotal / rem;
+        for (let k = 0; k < rem; k++) {
+          const id = portEnd + Math.min(crystTotal - 1, Math.floor(k * stride));
+          chosenIds.push(id);
+        }
+      }
+    }
+
+    const terminals: TerminalBarcodeState[] = [];
+    for (let i = 0; i < chosenIds.length; i++) {
+      const id = chosenIds[i];
+      const lastHop = this.termLastHopTick[id];
+      const arrWord = unpackWordGroup(this.termArrLo[id], this.termArrHi[id], this.termArrLen[id]);
+      const predWord = unpackWordGroup(this.termPredLo[id], this.termPredHi[id], this.termPredLen[id]);
+      terminals.push({
+        id,
+        x: this.termX[id],
+        y: this.termY[id],
+        z: this.termZ[id],
+        role: this.termRole[id],
+        word: lastHop > 0 ? arrWord : predWord,
+        predWord,
+        surpriseBits: this.termSurpriseBits[id],
+        fanIn: this.termFanIn[id],
+        lastHopTick: lastHop,
+        active: lastHop > 0 && this.tick - lastHop <= 16,
+      });
+    }
+
     return {
       tick: this.tick,
       layers,
       motorPorts,
+      terminals,
+      totalTerminals: this.termCount,
       firedMask: this.motorFiredMask,
       totalMotorFires: this.totalMotorFires,
       masterWordGroup: masterWords.length > 0 ? masterWords.join(' ') : this.lastMotorWord || 'A',
@@ -1368,8 +1551,8 @@ export class WaveSoANetwork {
   }
 
   getStats(): NetworkStats {
-    const brainBytesAllocated = this.maxNodes * (58 + 42);
-    const brainBytesUsed = this.termCount * 58 + this.branchCount * 42;
+    const brainBytesAllocated = this.maxNodes * (58 + 44);
+    const brainBytesUsed = this.termCount * 58 + this.branchCount * 44;
 
     const depthProfile: DepthProfileBin[] = [];
     for (let z = 0; z < 16; z++) {
