@@ -38,7 +38,15 @@ export interface PackedWordGroup {
 }
 
 export const SYM_SPACE = 26;
-export const MAX_PACKED_SYMS = 12;
+export const MAX_PACKED_SYMS = 64; // Full 8^2 (OCTAVE_SQ) live propagating symbols per word-group!
+export const LEGACY_PACKED_SYMS = 12; // 64-bit {lo, hi} legacy compact codec
+
+export interface WordEvalMeta {
+  len: number;
+  mask: number;
+  slope: number;
+  halted: boolean;
+}
 
 export interface ElasticFill {
   label: string;
@@ -76,16 +84,16 @@ export interface CompiledWave {
 
 export interface OctalBarcodeData {
   word: string;
-  digits: number[]; // positional base-8 digits (0..7), inner ring -> outer ring (up to 10 rings = 30 bits!)
+  digits: number[]; // positional base-8 digits (0..7), up to 64 digits!
   octalString: string; // e.g. "0o012·031"
-  wordBoundaries: number[]; // ring indices separating distinct words
+  wordBoundaries: number[]; // digit indices separating distinct words
 }
 
 export const OP_NAMES: readonly string[] = ['APP', 'DUP', 'NEW', 'ROT'];
 export const DIR_NAMES: readonly string[] = ['-', 'L', 'R', 'B'];
 
-const MAX_WORDS = 4;
-const MAX_WORD_LEN = 12;
+export const MAX_WORDS = 32;
+export const MAX_WORD_LEN = 256;
 
 /**
  * Advance to next letter across the FULL A..Z alphabet (multi-place base-8: A..H -> I..P -> Q..X -> Y..Z -> A).
@@ -155,28 +163,59 @@ export function genomeToHex(lo: number, hi: number, len: number): string {
   return '0x' + bytes.join(' ');
 }
 
-// --- Zero-Allocation Packed 64-Bit Full A..Z Word-Group Codec (5 bits/sym, 12 syms) ---
+// --- Zero-Allocation Full A..Z Word-Group Codecs (64-Symbol Arena + Legacy 12-Sym 64-bit) ---
 
-const _symBuf = new Uint8Array(16);
+const _symBuf = new Uint8Array(MAX_PACKED_SYMS + 8);
 
-export function packWordGroup(raw: string): PackedWordGroup {
+/**
+ * Pack up to MAX_PACKED_SYMS (64) A..Z symbols & spaces directly into a flat Uint8Array arena (ZERO GC!).
+ */
+export function packWordGroupToBuf(
+  raw: string,
+  dst: Uint8Array,
+  offset: number,
+  maxLen = MAX_PACKED_SYMS,
+): number {
+  const cap = Math.max(1, Math.min(MAX_PACKED_SYMS, maxLen));
   const { words } = splitTokenAndElastic(raw);
   const active = words.length > 0 ? words : ['A'];
   let n = 0;
-  for (let w = 0; w < active.length && n < MAX_PACKED_SYMS; w++) {
-    if (w > 0 && n < MAX_PACKED_SYMS - 1) {
-      _symBuf[n++] = SYM_SPACE;
+  for (let w = 0; w < active.length && n < cap; w++) {
+    if (w > 0 && n < cap - 1) {
+      dst[offset + n++] = SYM_SPACE;
     }
     const word = active[w];
-    for (let i = 0; i < word.length && n < MAX_PACKED_SYMS; i++) {
+    for (let i = 0; i < word.length && n < cap; i++) {
       const code = word.charCodeAt(i) - 65;
-      _symBuf[n++] = code >= 0 && code < 26 ? code : 0;
+      dst[offset + n++] = code >= 0 && code < 26 ? code : 0;
     }
   }
   if (n === 0) {
-    _symBuf[0] = 0;
+    dst[offset] = 0;
     n = 1;
   }
+  return n;
+}
+
+/**
+ * Unpack up to MAX_PACKED_SYMS (64) A..Z symbols & spaces from a flat Uint8Array arena.
+ */
+export function unpackWordGroupFromBuf(src: Uint8Array, offset: number, len: number): string {
+  const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    const sym = src[offset + i] & 0x1f;
+    if (sym === SYM_SPACE) {
+      if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+    } else if (sym < 26) {
+      out += String.fromCharCode(65 + sym);
+    }
+  }
+  return out.trim() || 'A';
+}
+
+export function packWordGroup(raw: string): PackedWordGroup {
+  const n = packWordGroupToBuf(raw, _symBuf, 0, LEGACY_PACKED_SYMS);
   let lo = 0;
   let hi = 0;
   for (let i = 0; i < n; i++) {
@@ -188,7 +227,7 @@ export function packWordGroup(raw: string): PackedWordGroup {
 }
 
 export function unpackWordGroup(lo: number, hi: number, len: number): string {
-  const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+  const n = Math.max(1, Math.min(LEGACY_PACKED_SYMS, len));
   let out = '';
   for (let i = 0; i < n; i++) {
     const sym = i < 6 ? (lo >>> (i * 5)) & 0x1f : (hi >>> ((i - 6) * 5)) & 0x1f;
@@ -204,8 +243,8 @@ export function unpackWordGroup(lo: number, hi: number, len: number): string {
 /**
  * Convert any full A..Z word-group into positional Base-8 (octal) digits for Circular Layered Barcodes.
  * - Letters A..H (0..7) contribute 1 octal place (0..7).
- * - Letters I..Z (8..25) contribute 2 positional base-8 places: [low (ones), high (eights)] (e.g., I = 10_8, Z = 31_8).
- * Returns up to 10 concentric octal rings (30 bits = over 1 billion unique states in one tiny circular barcode!).
+ * - Letters I..Z (8..25) contribute 2 positional base-8 places: [eights, ones] (e.g., I = 10_8, Z = 31_8).
+ * Supports up to 64 positional octal digits (192 bits of state in one circular barcode!).
  */
 export function wordGroupToOctalBarcode(rawWord: string): OctalBarcodeData {
   const { words } = splitTokenAndElastic(rawWord);
@@ -213,10 +252,11 @@ export function wordGroupToOctalBarcode(rawWord: string): OctalBarcodeData {
   const digits: number[] = [];
   const wordBoundaries: number[] = [];
   const octalParts: string[] = [];
+  const MAX_DIGITS = MAX_PACKED_SYMS;
 
   for (let wIdx = 0; wIdx < active.length; wIdx++) {
     const w = active[wIdx];
-    if (wIdx > 0 && digits.length < 10) {
+    if (wIdx > 0 && digits.length < MAX_DIGITS) {
       wordBoundaries.push(digits.length);
     }
     let part = '';
@@ -226,11 +266,11 @@ export function wordGroupToOctalBarcode(rawWord: string): OctalBarcodeData {
       const eights = val >>> 3;
       if (eights > 0) {
         part += `${eights}${ones}`;
-        if (digits.length < 10) digits.push(eights);
-        if (digits.length < 10) digits.push(ones);
+        if (digits.length < MAX_DIGITS) digits.push(eights);
+        if (digits.length < MAX_DIGITS) digits.push(ones);
       } else {
         part += `${ones}`;
-        if (digits.length < 10) digits.push(ones);
+        if (digits.length < MAX_DIGITS) digits.push(ones);
       }
     }
     octalParts.push(part || '0');
@@ -247,25 +287,19 @@ export function wordGroupToOctalBarcode(rawWord: string): OctalBarcodeData {
 }
 
 /**
- * Evaluate a 64-bit packed chiral genome directly on a 64-bit packed full A..Z word-group (ZERO GC!).
- * Computes exact multi-place base-8 structural mask (including both ones place A..H and eights place I..Z!).
+ * Shared zero-GC chiral operator evaluation kernel running directly on _symBuf[0..n-1].
+ * Computes 32-bit multi-place base-8 structural mask and updates outMeta in place.
  */
-export function evaluatePackedWordGroup(
-  seedLo: number,
-  seedHi: number,
-  seedLen: number,
+function runChiralOpsOnSymBuf(
+  startLen: number,
   genLo: number,
   genHi: number,
   genLen: number,
-  maxLen: number,
-  outResult: { lo: number; hi: number; len: number; mask: number; slope: number; halted: boolean },
+  cap: number,
+  minSymHaltLen: number,
+  outMeta: WordEvalMeta,
 ): void {
-  const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
-  let n = Math.max(1, Math.min(cap, seedLen));
-  for (let i = 0; i < n; i++) {
-    _symBuf[i] = i < 6 ? (seedLo >>> (i * 5)) & 0x1f : (seedHi >>> ((i - 6) * 5)) & 0x1f;
-  }
-
+  let n = Math.max(1, Math.min(cap, startLen));
   let halted = false;
   const opCount = Math.max(0, Math.min(16, genLen));
 
@@ -366,7 +400,7 @@ export function evaluatePackedWordGroup(
       break;
     }
 
-    if (n >= 3) {
+    if (n >= minSymHaltLen) {
       let symMatch = true;
       for (let k = 0; k < (n >> 1); k++) {
         if (_symBuf[k] !== _symBuf[n - 1 - k]) {
@@ -381,14 +415,12 @@ export function evaluatePackedWordGroup(
     }
   }
 
-  // Repack 5-bit symbols into 64 bits and build 32-bit multi-place base-8 structural mask:
+  // Build 32-bit multi-place base-8 structural mask:
   // Bits 0..15:  2-bit thermometer count per base-8 ones-place digit (0..7)
   // Bits 16..21: 6-bit thermometer polarity/chirp (-3..+3)
   // Bits 22..25: 4-bit thermometer high base-8 place presence (place8 = 0,1,2,3 -> A-H, I-P, Q-X, Y-Z!)
   // Bits 26..28: 3-bit thermometer word count (1..3+)
   // Bits 29..31: 3-bit head/tail phase orientation
-  let lo = 0;
-  let hi = 0;
   let bandLow = 0;
   let bandHigh = 0;
   let placeMask = 0;
@@ -401,9 +433,6 @@ export function evaluatePackedWordGroup(
 
   for (let i = 0; i < n; i++) {
     const s = _symBuf[i] & 0x1f;
-    if (i < 6) lo = (lo | (s << (i * 5))) >>> 0;
-    else hi = (hi | (s << ((i - 6) * 5))) >>> 0;
-
     if (s === SYM_SPACE) {
       wordCount++;
       prevSym = -1;
@@ -445,18 +474,81 @@ export function evaluatePackedWordGroup(
     ((firstHead > lastTail ? 1 : 0) << 0) | ((firstHead & 1) << 1) | ((lastTail & 1) << 2);
   mask |= (phaseBits & 7) << 29;
 
-  outResult.lo = lo >>> 0;
-  outResult.hi = hi >>> 0;
-  outResult.len = n;
-  outResult.mask = mask >>> 0;
-  outResult.slope = slope;
-  outResult.halted = halted;
+  outMeta.len = n;
+  outMeta.mask = mask >>> 0;
+  outMeta.slope = slope;
+  outMeta.halted = halted;
 }
 
 /**
- * Derive a live propagating word-group (preserving multi-place base-8 A..Z!) from an INHIBIT surprise bitmask.
+ * Evaluate a 64-bit packed chiral genome (up to 16 ops) directly on a full 64-symbol Uint8Array arena (ZERO GC!).
  */
-export function surpriseMaskToPackedWord(surpriseMask: number): PackedWordGroup {
+export function evaluateWordBuf(
+  src: Uint8Array,
+  srcOff: number,
+  srcLen: number,
+  genLo: number,
+  genHi: number,
+  genLen: number,
+  maxLen: number,
+  dst: Uint8Array,
+  dstOff: number,
+  outMeta: WordEvalMeta,
+): void {
+  const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
+  const n0 = Math.max(1, Math.min(cap, srcLen));
+  for (let i = 0; i < n0; i++) {
+    _symBuf[i] = src[srcOff + i] & 0x1f;
+  }
+  // Only halt on palindrome symmetry once word reaches 1 full octave (8 symbols), allowing rich 8-16 op growth!
+  runChiralOpsOnSymBuf(n0, genLo, genHi, genLen, cap, 8, outMeta);
+  const outLen = outMeta.len;
+  for (let i = 0; i < outLen; i++) {
+    dst[dstOff + i] = _symBuf[i] & 0x1f;
+  }
+}
+
+const _legacyMeta: WordEvalMeta = { len: 1, mask: 0, slope: 0, halted: false };
+
+/**
+ * Legacy 64-bit {lo, hi} evaluator wrapper (up to 12 syms) preserving backwards compatibility.
+ */
+export function evaluatePackedWordGroup(
+  seedLo: number,
+  seedHi: number,
+  seedLen: number,
+  genLo: number,
+  genHi: number,
+  genLen: number,
+  maxLen: number,
+  outResult: { lo: number; hi: number; len: number; mask: number; slope: number; halted: boolean },
+): void {
+  const cap = Math.max(2, Math.min(LEGACY_PACKED_SYMS, maxLen));
+  const n0 = Math.max(1, Math.min(cap, seedLen));
+  for (let i = 0; i < n0; i++) {
+    _symBuf[i] = i < 6 ? (seedLo >>> (i * 5)) & 0x1f : (seedHi >>> ((i - 6) * 5)) & 0x1f;
+  }
+  runChiralOpsOnSymBuf(n0, genLo, genHi, genLen, cap, 3, _legacyMeta);
+  let lo = 0;
+  let hi = 0;
+  for (let i = 0; i < _legacyMeta.len; i++) {
+    const s = _symBuf[i] & 0x1f;
+    if (i < 6) lo = (lo | (s << (i * 5))) >>> 0;
+    else hi = (hi | (s << ((i - 6) * 5))) >>> 0;
+  }
+  outResult.lo = lo >>> 0;
+  outResult.hi = hi >>> 0;
+  outResult.len = _legacyMeta.len;
+  outResult.mask = _legacyMeta.mask;
+  outResult.slope = _legacyMeta.slope;
+  outResult.halted = _legacyMeta.halted;
+}
+
+/**
+ * Derive a live propagating word-group (preserving multi-place base-8 A..Z!) from an INHIBIT surprise bitmask
+ * directly into a Uint8Array arena.
+ */
+export function surpriseMaskToBuf(surpriseMask: number, dst: Uint8Array, offset: number): number {
   const highPlace =
     surpriseMask & (1 << 25)
       ? 3
@@ -467,32 +559,44 @@ export function surpriseMaskToPackedWord(surpriseMask: number): PackedWordGroup 
           : 0;
 
   let n = 0;
-  for (let b = 0; b < 8 && n < 6; b++) {
+  for (let b = 0; b < 8 && n < MAX_PACKED_SYMS; b++) {
     const code = (surpriseMask >>> (b * 2)) & 3;
     if (code >= 1) {
       const sym = Math.min(25, (highPlace << 3) | b);
-      _symBuf[n++] = sym;
-      if (code === 3 && n < 6) {
-        _symBuf[n++] = sym;
+      dst[offset + n++] = sym;
+      if (code === 3 && n < MAX_PACKED_SYMS) {
+        dst[offset + n++] = sym;
       }
     }
   }
   if (n === 0) {
-    return { lo: 0, hi: 0, len: 1 };
+    dst[offset] = 0;
+    return 1;
   }
   const slopeSurprise = popcount32((surpriseMask >>> 16) & 0x3f);
   if (slopeSurprise >= 3 && n > 1) {
     for (let l = 0, r = n - 1; l < r; l++, r--) {
-      const t = _symBuf[l];
-      _symBuf[l] = _symBuf[r];
-      _symBuf[r] = t;
+      const t = dst[offset + l];
+      dst[offset + l] = dst[offset + r];
+      dst[offset + r] = t;
     }
   }
+  return n;
+}
+
+/**
+ * Legacy {lo, hi} surprise mask decoder.
+ */
+export function surpriseMaskToPackedWord(surpriseMask: number): PackedWordGroup {
+  const n = Math.min(LEGACY_PACKED_SYMS, surpriseMaskToBuf(surpriseMask, _symBuf, 0));
   let lo = 0;
+  let hi = 0;
   for (let i = 0; i < n; i++) {
-    lo = (lo | ((_symBuf[i] & 0x1f) << (i * 5))) >>> 0;
+    const sym = _symBuf[i] & 0x1f;
+    if (i < 6) lo = (lo | (sym << (i * 5))) >>> 0;
+    else hi = (hi | (sym << ((i - 6) * 5))) >>> 0;
   }
-  return { lo, hi: 0, len: n };
+  return { lo, hi, len: n };
 }
 
 export interface WordProfile {
@@ -506,9 +610,9 @@ export interface WordProfile {
 }
 
 /**
- * Inspect a packed 64-bit full A..Z word-group into dimensionless structural ratios (Axiom 1 & 6).
+ * Inspect a full 64-symbol Uint8Array arena word-group into dimensionless structural ratios (Axiom 1 & 6).
  */
-export function analyzeWordProfile(lo: number, hi: number, len: number): WordProfile {
+export function analyzeWordBufProfile(src: Uint8Array, offset: number, len: number): WordProfile {
   const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
   let wordCount = 1;
   let letterCount = 0;
@@ -519,7 +623,7 @@ export function analyzeWordProfile(lo: number, hi: number, len: number): WordPro
   let prevSym = -1;
 
   for (let i = 0; i < n; i++) {
-    const s = i < 6 ? (lo >>> (i * 5)) & 0x1f : (hi >>> ((i - 6) * 5)) & 0x1f;
+    const s = src[offset + i] & 0x1f;
     if (s === SYM_SPACE) {
       wordCount++;
       prevSym = -1;
@@ -549,6 +653,17 @@ export function analyzeWordProfile(lo: number, hi: number, len: number): WordPro
     slope,
     dupRatio: (letterCount - uniqueCount) / letterCount,
   };
+}
+
+/**
+ * Inspect a legacy 64-bit packed word-group into dimensionless structural ratios (Axiom 1 & 6).
+ */
+export function analyzeWordProfile(lo: number, hi: number, len: number): WordProfile {
+  const n = Math.max(1, Math.min(LEGACY_PACKED_SYMS, len));
+  for (let i = 0; i < n; i++) {
+    _symBuf[i] = i < 6 ? (lo >>> (i * 5)) & 0x1f : (hi >>> ((i - 6) * 5)) & 0x1f;
+  }
+  return analyzeWordBufProfile(_symBuf, 0, n);
 }
 
 export interface RelativeSurprise {
@@ -582,24 +697,12 @@ export interface DirectedEdit {
   op?: Operator;
 }
 
-/**
- * Axiom 6: Ratio-Directed Chiral Synthesis.
- * Deterministically selects the chiral operator edit that closes the structural ratio gap
- * between arriving word A and target prediction P (zero arbitrary random heuristics!).
- */
-export function synthesizeDirectedOperator(
-  arrLo: number,
-  arrHi: number,
-  arrLen: number,
-  predLo: number,
-  predHi: number,
-  predLen: number,
+function synthesizeEditFromProfiles(
+  A: WordProfile,
+  P: WordProfile,
   excess: number,
   deficit: number,
 ): DirectedEdit {
-  const A = analyzeWordProfile(arrLo, arrHi, arrLen);
-  const P = analyzeWordProfile(predLo, predHi, predLen);
-
   // 1. Missing spectral mode / word partition -> insert NEW word seed A
   if (P.wordCount > A.wordCount) {
     const lowDef = popcount32(deficit & 0x00ff);
@@ -632,6 +735,42 @@ export function synthesizeDirectedOperator(
   const exLow = popcount32(excess & 0x00ff);
   const defLow = popcount32(deficit & 0x00ff);
   return { action: 'append', op: { op: OP_ROT, dir: exLow >= defLow ? DIR_L : DIR_R } };
+}
+
+/**
+ * Axiom 6: Ratio-Directed Chiral Synthesis directly on full 64-symbol Uint8Array arenas.
+ */
+export function synthesizeDirectedOperatorFromBuf(
+  arrBuf: Uint8Array,
+  arrOff: number,
+  arrLen: number,
+  predBuf: Uint8Array,
+  predOff: number,
+  predLen: number,
+  excess: number,
+  deficit: number,
+): DirectedEdit {
+  const A = analyzeWordBufProfile(arrBuf, arrOff, arrLen);
+  const P = analyzeWordBufProfile(predBuf, predOff, predLen);
+  return synthesizeEditFromProfiles(A, P, excess, deficit);
+}
+
+/**
+ * Axiom 6: Ratio-Directed Chiral Synthesis (legacy 64-bit {lo, hi} wrapper).
+ */
+export function synthesizeDirectedOperator(
+  arrLo: number,
+  arrHi: number,
+  arrLen: number,
+  predLo: number,
+  predHi: number,
+  predLen: number,
+  excess: number,
+  deficit: number,
+): DirectedEdit {
+  const A = analyzeWordProfile(arrLo, arrHi, arrLen);
+  const P = analyzeWordProfile(predLo, predHi, predLen);
+  return synthesizeEditFromProfiles(A, P, excess, deficit);
 }
 
 /**
@@ -861,13 +1000,14 @@ export function compileWaveString(raw: string, boardWidth = 256, boardHeight = 2
     const slack = (8 - (word.length % 8)) % 8;
     const elasticMod = elastic ? (elastic.val + 1) * elastic.n : 0;
 
-    // Positional base-8 places shift frequency smoothly across harmonic octaves
+    // Positional base-8 places shift frequency smoothly across harmonic octaves (log-scaled length avoids aliasing on 64..256-letter words)
     const meanVal = Math.round((sumVal * 4) / word.length);
+    const lenMod = Math.min(24, Math.round(Math.log2(word.length + 1) * 6));
     const baseFreq =
       16 +
       (meanVal >> 1) +
       place8 * 10 +
-      word.length * 2 +
+      lenMod +
       (elastic ? slack + (elastic.n & 7) : 0);
     const chirp = Math.max(-3, Math.min(3, dir));
     const duty = Math.max(
@@ -910,11 +1050,14 @@ export function compileWaveString(raw: string, boardWidth = 256, boardHeight = 2
   return { raw: raw.trim() || 'A', regs, elastic };
 }
 
+const _sigInBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _sigOutBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _sigMeta: WordEvalMeta = { len: 1, mask: 0, slope: 0, halted: false };
+
 export function tokenSignature(raw: string): number {
-  const packed = packWordGroup(raw);
-  const res = { lo: 0, hi: 0, len: 0, mask: 0, slope: 0, halted: false };
-  evaluatePackedWordGroup(packed.lo, packed.hi, packed.len, 0, 0, 0, MAX_PACKED_SYMS, res);
-  return res.mask >>> 0;
+  const n = packWordGroupToBuf(raw, _sigInBuf, 0, MAX_PACKED_SYMS);
+  evaluateWordBuf(_sigInBuf, 0, n, 0, 0, 0, MAX_PACKED_SYMS, _sigOutBuf, 0, _sigMeta);
+  return _sigMeta.mask >>> 0;
 }
 
 export function signatureDistance(sigA: number, sigB: number): number {

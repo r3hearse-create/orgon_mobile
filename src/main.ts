@@ -353,9 +353,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <div id="spectrumChart" class="spectrum-chart" aria-label="8-band relative ratio container A to H"></div>
 
               <div class="slider-row">
-                <span title="Symbol Budget">SYM</span>
-                <input id="filterBudgetSlider" type="range" min="3" max="10" value="7" />
-                <span id="filterBudgetVal" class="badge-tag">7</span>
+                <span title="Symbol Budget (3..64 letters)">SYM</span>
+                <input id="filterBudgetSlider" type="range" min="3" max="64" value="16" />
+                <span id="filterBudgetVal" class="badge-tag">16</span>
                 <span title="Carrier Frequency Lens">Hz</span>
                 <input id="carrierSlider" type="range" min="110" max="440" step="10" value="220" style="max-width:110px;" />
                 <span id="carrierVal" class="badge-tag">220</span>

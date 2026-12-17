@@ -143,7 +143,7 @@ export function encodeRatiosToWaveWord(
   supportSpan = 1,
   isFlat = false,
 ): WaveContainerResult {
-  const budget = Math.max(3, Math.min(12, opts.symbolBudget ?? 7));
+  const budget = Math.max(3, Math.min(64, opts.symbolBudget ?? 16));
   const minRatio = opts.minBandRatio ?? 0.065;
   const splitValleys = opts.splitValleys ?? true;
 
@@ -219,13 +219,14 @@ export function encodeRatiosToWaveWord(
     activeRatioSum = ratios[pk];
   }
 
-  // Quantize active ratios into proportional letter repeats within the requested filter resolution (budget)
+  // Quantize active ratios into proportional letter repeats within the requested filter resolution (budget up to 64!)
   const counts = [0, 0, 0, 0, 0, 0, 0, 0];
+  const maxPerBand = Math.max(4, Math.min(24, Math.ceil(budget * 0.6)));
   let allocated = 0;
   for (let b = 0; b < 8; b++) {
     if (!activeMask[b]) continue;
     const c = Math.max(1, Math.round((ratios[b] / activeRatioSum) * budget));
-    counts[b] = Math.min(4, c);
+    counts[b] = Math.min(maxPerBand, c);
     allocated += counts[b];
   }
 
@@ -407,7 +408,7 @@ export class SoundToWordPipeline {
 
   mode: 'manual' | 'mic' | 'file' | 'probe' = 'manual';
   probeType: WaveProbeType = 'bird_chirp';
-  symbolBudget = 7;
+  symbolBudget = 16;
   lastRms = 0; // 0..1 hardware input level for oscilloscope & WORLD level meter
   micSignalDetected = false;
   micError: string | null = null;

@@ -1005,7 +1005,8 @@ const DIR_L = 1;
 const DIR_R = 2;
 const DIR_B = 3;
 const SYM_SPACE = 26;
-const MAX_PACKED_SYMS = 12;
+const MAX_PACKED_SYMS = 64;
+const LEGACY_PACKED_SYMS = 12;
 const OP_NAMES = [
     'APP',
     'DUP',
@@ -1018,8 +1019,8 @@ const DIR_NAMES = [
     'R',
     'B'
 ];
-const MAX_WORDS = 4;
-const MAX_WORD_LEN = 12;
+const MAX_WORDS = 32;
+const MAX_WORD_LEN = 256;
 function nextBase8Letter(ch) {
     const code = (ch.charCodeAt(0) - 65 + 1) % 26;
     return String.fromCharCode(65 + code);
@@ -1077,27 +1078,45 @@ function genomeToHex(lo, hi, len) {
     }
     return '0x' + bytes.join(' ');
 }
-const _symBuf = new Uint8Array(16);
-function packWordGroup(raw) {
+const _symBuf = new Uint8Array(MAX_PACKED_SYMS + 8);
+function packWordGroupToBuf(raw, dst, offset, maxLen = MAX_PACKED_SYMS) {
+    const cap = Math.max(1, Math.min(MAX_PACKED_SYMS, maxLen));
     const { words } = splitTokenAndElastic(raw);
     const active = words.length > 0 ? words : [
         'A'
     ];
     let n = 0;
-    for(let w = 0; w < active.length && n < MAX_PACKED_SYMS; w++){
-        if (w > 0 && n < MAX_PACKED_SYMS - 1) {
-            _symBuf[n++] = SYM_SPACE;
+    for(let w = 0; w < active.length && n < cap; w++){
+        if (w > 0 && n < cap - 1) {
+            dst[offset + n++] = SYM_SPACE;
         }
         const word = active[w];
-        for(let i = 0; i < word.length && n < MAX_PACKED_SYMS; i++){
+        for(let i = 0; i < word.length && n < cap; i++){
             const code = word.charCodeAt(i) - 65;
-            _symBuf[n++] = code >= 0 && code < 26 ? code : 0;
+            dst[offset + n++] = code >= 0 && code < 26 ? code : 0;
         }
     }
     if (n === 0) {
-        _symBuf[0] = 0;
+        dst[offset] = 0;
         n = 1;
     }
+    return n;
+}
+function unpackWordGroupFromBuf(src, offset, len) {
+    const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+    let out = '';
+    for(let i = 0; i < n; i++){
+        const sym = src[offset + i] & 0x1f;
+        if (sym === SYM_SPACE) {
+            if (out.length > 0 && out[out.length - 1] !== ' ') out += ' ';
+        } else if (sym < 26) {
+            out += String.fromCharCode(65 + sym);
+        }
+    }
+    return out.trim() || 'A';
+}
+function packWordGroup(raw) {
+    const n = packWordGroupToBuf(raw, _symBuf, 0, LEGACY_PACKED_SYMS);
     let lo = 0;
     let hi = 0;
     for(let i = 0; i < n; i++){
@@ -1112,7 +1131,7 @@ function packWordGroup(raw) {
     };
 }
 function unpackWordGroup(lo, hi, len) {
-    const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+    const n = Math.max(1, Math.min(LEGACY_PACKED_SYMS, len));
     let out = '';
     for(let i = 0; i < n; i++){
         const sym = i < 6 ? lo >>> i * 5 & 0x1f : hi >>> (i - 6) * 5 & 0x1f;
@@ -1132,9 +1151,10 @@ function wordGroupToOctalBarcode(rawWord) {
     const digits = [];
     const wordBoundaries = [];
     const octalParts = [];
+    const MAX_DIGITS = MAX_PACKED_SYMS;
     for(let wIdx = 0; wIdx < active.length; wIdx++){
         const w = active[wIdx];
-        if (wIdx > 0 && digits.length < 10) {
+        if (wIdx > 0 && digits.length < MAX_DIGITS) {
             wordBoundaries.push(digits.length);
         }
         let part = '';
@@ -1144,11 +1164,11 @@ function wordGroupToOctalBarcode(rawWord) {
             const eights = val >>> 3;
             if (eights > 0) {
                 part += `${eights}${ones}`;
-                if (digits.length < 10) digits.push(eights);
-                if (digits.length < 10) digits.push(ones);
+                if (digits.length < MAX_DIGITS) digits.push(eights);
+                if (digits.length < MAX_DIGITS) digits.push(ones);
             } else {
                 part += `${ones}`;
-                if (digits.length < 10) digits.push(ones);
+                if (digits.length < MAX_DIGITS) digits.push(ones);
             }
         }
         octalParts.push(part || '0');
@@ -1161,12 +1181,8 @@ function wordGroupToOctalBarcode(rawWord) {
         wordBoundaries
     };
 }
-function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, maxLen, outResult) {
-    const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
-    let n = Math.max(1, Math.min(cap, seedLen));
-    for(let i = 0; i < n; i++){
-        _symBuf[i] = i < 6 ? seedLo >>> i * 5 & 0x1f : seedHi >>> (i - 6) * 5 & 0x1f;
-    }
+function runChiralOpsOnSymBuf(startLen, genLo, genHi, genLen, cap, minSymHaltLen, outMeta) {
+    let n = Math.max(1, Math.min(cap, startLen));
     let halted = false;
     const opCount = Math.max(0, Math.min(16, genLen));
     for(let oi = 0; oi < opCount; oi++){
@@ -1262,7 +1278,7 @@ function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, 
             halted = true;
             break;
         }
-        if (n >= 3) {
+        if (n >= minSymHaltLen) {
             let symMatch = true;
             for(let k = 0; k < n >> 1; k++){
                 if (_symBuf[k] !== _symBuf[n - 1 - k]) {
@@ -1276,8 +1292,6 @@ function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, 
             }
         }
     }
-    let lo = 0;
-    let hi = 0;
     let bandLow = 0;
     let bandHigh = 0;
     let placeMask = 0;
@@ -1289,8 +1303,6 @@ function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, 
     let seenHead = false;
     for(let i = 0; i < n; i++){
         const s = _symBuf[i] & 0x1f;
-        if (i < 6) lo = (lo | s << i * 5) >>> 0;
-        else hi = (hi | s << (i - 6) * 5) >>> 0;
         if (s === SYM_SPACE) {
             wordCount++;
             prevSym = -1;
@@ -1326,52 +1338,93 @@ function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, 
     mask |= (1 << wc) - 1 << 26;
     const phaseBits = (firstHead > lastTail ? 1 : 0) << 0 | (firstHead & 1) << 1 | (lastTail & 1) << 2;
     mask |= (phaseBits & 7) << 29;
+    outMeta.len = n;
+    outMeta.mask = mask >>> 0;
+    outMeta.slope = slope;
+    outMeta.halted = halted;
+}
+function evaluateWordBuf(src, srcOff, srcLen, genLo, genHi, genLen, maxLen, dst, dstOff, outMeta) {
+    const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
+    const n0 = Math.max(1, Math.min(cap, srcLen));
+    for(let i = 0; i < n0; i++){
+        _symBuf[i] = src[srcOff + i] & 0x1f;
+    }
+    runChiralOpsOnSymBuf(n0, genLo, genHi, genLen, cap, 8, outMeta);
+    const outLen = outMeta.len;
+    for(let i = 0; i < outLen; i++){
+        dst[dstOff + i] = _symBuf[i] & 0x1f;
+    }
+}
+const _legacyMeta = {
+    len: 1,
+    mask: 0,
+    slope: 0,
+    halted: false
+};
+function evaluatePackedWordGroup(seedLo, seedHi, seedLen, genLo, genHi, genLen, maxLen, outResult) {
+    const cap = Math.max(2, Math.min(LEGACY_PACKED_SYMS, maxLen));
+    const n0 = Math.max(1, Math.min(cap, seedLen));
+    for(let i = 0; i < n0; i++){
+        _symBuf[i] = i < 6 ? seedLo >>> i * 5 & 0x1f : seedHi >>> (i - 6) * 5 & 0x1f;
+    }
+    runChiralOpsOnSymBuf(n0, genLo, genHi, genLen, cap, 3, _legacyMeta);
+    let lo = 0;
+    let hi = 0;
+    for(let i = 0; i < _legacyMeta.len; i++){
+        const s = _symBuf[i] & 0x1f;
+        if (i < 6) lo = (lo | s << i * 5) >>> 0;
+        else hi = (hi | s << (i - 6) * 5) >>> 0;
+    }
     outResult.lo = lo >>> 0;
     outResult.hi = hi >>> 0;
-    outResult.len = n;
-    outResult.mask = mask >>> 0;
-    outResult.slope = slope;
-    outResult.halted = halted;
+    outResult.len = _legacyMeta.len;
+    outResult.mask = _legacyMeta.mask;
+    outResult.slope = _legacyMeta.slope;
+    outResult.halted = _legacyMeta.halted;
 }
-function surpriseMaskToPackedWord(surpriseMask) {
+function surpriseMaskToBuf(surpriseMask, dst, offset) {
     const highPlace = surpriseMask & 1 << 25 ? 3 : surpriseMask & 1 << 24 ? 2 : surpriseMask & 1 << 23 ? 1 : 0;
     let n = 0;
-    for(let b = 0; b < 8 && n < 6; b++){
+    for(let b = 0; b < 8 && n < MAX_PACKED_SYMS; b++){
         const code = surpriseMask >>> b * 2 & 3;
         if (code >= 1) {
             const sym = Math.min(25, highPlace << 3 | b);
-            _symBuf[n++] = sym;
-            if (code === 3 && n < 6) {
-                _symBuf[n++] = sym;
+            dst[offset + n++] = sym;
+            if (code === 3 && n < MAX_PACKED_SYMS) {
+                dst[offset + n++] = sym;
             }
         }
     }
     if (n === 0) {
-        return {
-            lo: 0,
-            hi: 0,
-            len: 1
-        };
+        dst[offset] = 0;
+        return 1;
     }
     const slopeSurprise = popcount32(surpriseMask >>> 16 & 0x3f);
     if (slopeSurprise >= 3 && n > 1) {
         for(let l = 0, r = n - 1; l < r; l++, r--){
-            const t = _symBuf[l];
-            _symBuf[l] = _symBuf[r];
-            _symBuf[r] = t;
+            const t = dst[offset + l];
+            dst[offset + l] = dst[offset + r];
+            dst[offset + r] = t;
         }
     }
+    return n;
+}
+function surpriseMaskToPackedWord(surpriseMask) {
+    const n = Math.min(LEGACY_PACKED_SYMS, surpriseMaskToBuf(surpriseMask, _symBuf, 0));
     let lo = 0;
+    let hi = 0;
     for(let i = 0; i < n; i++){
-        lo = (lo | (_symBuf[i] & 0x1f) << i * 5) >>> 0;
+        const sym = _symBuf[i] & 0x1f;
+        if (i < 6) lo = (lo | sym << i * 5) >>> 0;
+        else hi = (hi | sym << (i - 6) * 5) >>> 0;
     }
     return {
         lo,
-        hi: 0,
+        hi,
         len: n
     };
 }
-function analyzeWordProfile(lo, hi, len) {
+function analyzeWordBufProfile(src, offset, len) {
     const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
     let wordCount = 1;
     let letterCount = 0;
@@ -1381,7 +1434,7 @@ function analyzeWordProfile(lo, hi, len) {
     let slope = 0;
     let prevSym = -1;
     for(let i = 0; i < n; i++){
-        const s = i < 6 ? lo >>> i * 5 & 0x1f : hi >>> (i - 6) * 5 & 0x1f;
+        const s = src[offset + i] & 0x1f;
         if (s === SYM_SPACE) {
             wordCount++;
             prevSym = -1;
@@ -1419,6 +1472,13 @@ function analyzeWordProfile(lo, hi, len) {
         dupRatio: (letterCount - uniqueCount) / letterCount
     };
 }
+function analyzeWordProfile(lo, hi, len) {
+    const n = Math.max(1, Math.min(LEGACY_PACKED_SYMS, len));
+    for(let i = 0; i < n; i++){
+        _symBuf[i] = i < 6 ? lo >>> i * 5 & 0x1f : hi >>> (i - 6) * 5 & 0x1f;
+    }
+    return analyzeWordBufProfile(_symBuf, 0, n);
+}
 function computeRelativeSurprise(arrMask, predMask) {
     const excess = inhibit32(arrMask, predMask);
     const deficit = inhibit32(predMask, arrMask);
@@ -1432,9 +1492,7 @@ function computeRelativeSurprise(arrMask, predMask) {
         ratio: diffBits / unionBits
     };
 }
-function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLen, excess, deficit) {
-    const A = analyzeWordProfile(arrLo, arrHi, arrLen);
-    const P = analyzeWordProfile(predLo, predHi, predLen);
+function synthesizeEditFromProfiles(A, P, excess, deficit) {
     if (P.wordCount > A.wordCount) {
         const lowDef = popcount32(deficit & 0x00ff);
         const highDef = popcount32(deficit & 0xff00);
@@ -1488,6 +1546,16 @@ function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLe
             dir: exLow >= defLow ? DIR_L : DIR_R
         }
     };
+}
+function synthesizeDirectedOperatorFromBuf(arrBuf, arrOff, arrLen, predBuf, predOff, predLen, excess, deficit) {
+    const A = analyzeWordBufProfile(arrBuf, arrOff, arrLen);
+    const P = analyzeWordBufProfile(predBuf, predOff, predLen);
+    return synthesizeEditFromProfiles(A, P, excess, deficit);
+}
+function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLen, excess, deficit) {
+    const A = analyzeWordProfile(arrLo, arrHi, arrLen);
+    const P = analyzeWordProfile(predLo, predHi, predLen);
+    return synthesizeEditFromProfiles(A, P, excess, deficit);
 }
 function applyDirectedEditToGenome(lo, hi, len, edit, maxOps = 16) {
     let nLo = lo >>> 0;
@@ -1707,7 +1775,8 @@ function compileWaveString(raw, boardWidth = 256, boardHeight = 256) {
         const slack = (8 - word.length % 8) % 8;
         const elasticMod = elastic ? (elastic.val + 1) * elastic.n : 0;
         const meanVal = Math.round(sumVal * 4 / word.length);
-        const baseFreq = 16 + (meanVal >> 1) + place8 * 10 + word.length * 2 + (elastic ? slack + (elastic.n & 7) : 0);
+        const lenMod = Math.min(24, Math.round(Math.log2(word.length + 1) * 6));
+        const baseFreq = 16 + (meanVal >> 1) + place8 * 10 + lenMod + (elastic ? slack + (elastic.n & 7) : 0);
         const chirp = Math.max(-3, Math.min(3, dir));
         const duty = Math.max(44, Math.min(212, Math.round(92 + dominance * 100 + (elastic ? ((elasticMod & 15) - 7) * 2 : 0))));
         const angle = totalWords === 1 ? 0 : idx * 2 * Math.PI / totalWords + idx * 0.27;
@@ -1743,18 +1812,18 @@ function compileWaveString(raw, boardWidth = 256, boardHeight = 256) {
         elastic
     };
 }
+const _sigInBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _sigOutBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _sigMeta = {
+    len: 1,
+    mask: 0,
+    slope: 0,
+    halted: false
+};
 function tokenSignature(raw) {
-    const packed = packWordGroup(raw);
-    const res = {
-        lo: 0,
-        hi: 0,
-        len: 0,
-        mask: 0,
-        slope: 0,
-        halted: false
-    };
-    evaluatePackedWordGroup(packed.lo, packed.hi, packed.len, 0, 0, 0, MAX_PACKED_SYMS, res);
-    return res.mask >>> 0;
+    const n = packWordGroupToBuf(raw, _sigInBuf, 0, MAX_PACKED_SYMS);
+    evaluateWordBuf(_sigInBuf, 0, n, 0, 0, 0, MAX_PACKED_SYMS, _sigOutBuf, 0, _sigMeta);
+    return _sigMeta.mask >>> 0;
 }
 function signatureDistance(sigA, sigB) {
     return popcount32((sigA ^ sigB) >>> 0);
@@ -2190,7 +2259,7 @@ function depthToIdx(z) {
 }
 function maxLenForDepth(z) {
     const az = Math.min(LAYER_MAX, Math.abs(z | 0));
-    return Math.min(MAX_PACKED_SYMS, 4 + (az >> 3));
+    return Math.min(MAX_PACKED_SYMS, 16 + (az >> 3) * 6);
 }
 function speedStrideForDepth(z) {
     const az = Math.min(LAYER_MAX, Math.abs(z | 0));
@@ -2207,9 +2276,12 @@ function createRng(seed) {
 }
 const GRID_DIM = 64;
 const GRID_CELLS = GRID_DIM * GRID_DIM;
-const _evalOut = {
-    lo: 0,
-    hi: 0,
+const WORD_STRIDE = MAX_PACKED_SYMS;
+const _worldBuf = new Uint8Array(WORD_STRIDE);
+const _burstBuf = new Uint8Array(WORD_STRIDE);
+const _scratchBuf = new Uint8Array(WORD_STRIDE);
+const _evalBuf = new Uint8Array(WORD_STRIDE);
+const _evalMeta = {
     len: 1,
     mask: 0,
     slope: 0,
@@ -2224,12 +2296,11 @@ class WaveSoANetwork {
     termZ;
     termDir;
     termRole;
-    termPredLo;
-    termPredHi;
+    termWordCap;
+    termPredSyms;
     termPredLen;
     termPredMask;
-    termArrLo;
-    termArrHi;
+    termArrSyms;
     termArrLen;
     termSurpriseMask;
     termSurpriseBits;
@@ -2247,8 +2318,8 @@ class WaveSoANetwork {
     brGenomeLo;
     brGenomeHi;
     brGenomeLen;
-    brOutLo;
-    brOutHi;
+    brWordCap;
+    brOutSyms;
     brOutLen;
     brOutMask;
     brSurpriseBits;
@@ -2306,18 +2377,18 @@ class WaveSoANetwork {
         this.rng = createRng(config.seed ?? 2026);
         const N = this.maxNodes;
         const Q = Math.min(N, 65536);
+        this.termWordCap = Math.min(N, 8192);
+        this.brWordCap = Math.min(N, 8192);
         this.termX = new Float32Array(N);
         this.termY = new Float32Array(N);
         this.termAngle = new Float32Array(N);
         this.termZ = new Int8Array(N);
         this.termDir = new Int8Array(N);
         this.termRole = new Uint8Array(N);
-        this.termPredLo = new Uint32Array(N);
-        this.termPredHi = new Uint32Array(N);
+        this.termPredSyms = new Uint8Array(this.termWordCap * WORD_STRIDE);
         this.termPredLen = new Uint8Array(N);
         this.termPredMask = new Uint32Array(N);
-        this.termArrLo = new Uint32Array(N);
-        this.termArrHi = new Uint32Array(N);
+        this.termArrSyms = new Uint8Array(this.termWordCap * WORD_STRIDE);
         this.termArrLen = new Uint8Array(N);
         this.termSurpriseMask = new Uint32Array(N);
         this.termSurpriseBits = new Uint8Array(N);
@@ -2342,8 +2413,7 @@ class WaveSoANetwork {
         this.brGenomeLo = new Uint32Array(N);
         this.brGenomeHi = new Uint32Array(N);
         this.brGenomeLen = new Uint8Array(N);
-        this.brOutLo = new Uint32Array(N);
-        this.brOutHi = new Uint32Array(N);
+        this.brOutSyms = new Uint8Array(this.brWordCap * WORD_STRIDE);
         this.brOutLen = new Uint8Array(N);
         this.brOutMask = new Uint32Array(N);
         this.brSurpriseBits = new Uint8Array(N);
@@ -2362,6 +2432,45 @@ class WaveSoANetwork {
         this.activeBranchIds = new Uint32Array(Q);
         this.initAlignedPorts(config.portCount ?? 16);
         this.growBurst(160, 'ABC CBA A.3');
+    }
+    ensureTermWordCap(id) {
+        if (id < this.termWordCap) return;
+        let nextCap = this.termWordCap;
+        while(nextCap <= id)nextCap = Math.min(this.maxNodes, nextCap << 1);
+        const nextPred = new Uint8Array(nextCap * WORD_STRIDE);
+        nextPred.set(this.termPredSyms);
+        this.termPredSyms = nextPred;
+        const nextArr = new Uint8Array(nextCap * WORD_STRIDE);
+        nextArr.set(this.termArrSyms);
+        this.termArrSyms = nextArr;
+        this.termWordCap = nextCap;
+    }
+    ensureBrWordCap(id) {
+        if (id < this.brWordCap) return;
+        let nextCap = this.brWordCap;
+        while(nextCap <= id)nextCap = Math.min(this.maxNodes, nextCap << 1);
+        const nextOut = new Uint8Array(nextCap * WORD_STRIDE);
+        nextOut.set(this.brOutSyms);
+        this.brOutSyms = nextOut;
+        this.brWordCap = nextCap;
+    }
+    copySyms(src, srcOff, dst, dstOff, len) {
+        const n = Math.max(1, Math.min(WORD_STRIDE, len));
+        for(let i = 0; i < n; i++){
+            dst[dstOff + i] = src[srcOff + i];
+        }
+    }
+    getTerminalWord(id) {
+        if (id < 0 || id >= this.termCount) return 'A';
+        return unpackWordGroupFromBuf(this.termArrSyms, id * WORD_STRIDE, this.termArrLen[id]);
+    }
+    getTerminalPredWord(id) {
+        if (id < 0 || id >= this.termCount) return 'A';
+        return unpackWordGroupFromBuf(this.termPredSyms, id * WORD_STRIDE, this.termPredLen[id]);
+    }
+    getBranchOutWord(id) {
+        if (id < 0 || id >= this.branchCount) return 'A';
+        return unpackWordGroupFromBuf(this.brOutSyms, id * WORD_STRIDE, this.brOutLen[id]);
     }
     cellIndex(x, y) {
         const cx = Math.max(0, Math.min(GRID_DIM - 1, x * GRID_DIM | 0));
@@ -2404,23 +2513,24 @@ class WaveSoANetwork {
         }
         return bestId;
     }
-    addTerminal(x, y, angle, z, dir, role, predLo, predHi, predLen, predMask) {
+    addTerminal(x, y, angle, z, dir, role, predBuf, predOff, predLen, predMask) {
         if (this.termCount >= this.maxNodes) return -1;
         const id = this.termCount++;
+        this.ensureTermWordCap(id);
         const zClamped = clampDepth(z);
+        const pLen = Math.max(1, Math.min(MAX_PACKED_SYMS, predLen));
+        const dstOff = id * WORD_STRIDE;
         this.termX[id] = x;
         this.termY[id] = y;
         this.termAngle[id] = angle;
         this.termZ[id] = zClamped;
         this.termDir[id] = dir;
         this.termRole[id] = role;
-        this.termPredLo[id] = predLo >>> 0;
-        this.termPredHi[id] = predHi >>> 0;
-        this.termPredLen[id] = Math.max(1, Math.min(MAX_PACKED_SYMS, predLen));
+        this.copySyms(predBuf, predOff, this.termPredSyms, dstOff, pLen);
+        this.termPredLen[id] = pLen;
         this.termPredMask[id] = predMask >>> 0;
-        this.termArrLo[id] = predLo >>> 0;
-        this.termArrHi[id] = predHi >>> 0;
-        this.termArrLen[id] = Math.max(1, Math.min(MAX_PACKED_SYMS, predLen));
+        this.copySyms(predBuf, predOff, this.termArrSyms, dstOff, pLen);
+        this.termArrLen[id] = pLen;
         this.termSurpriseMask[id] = 0;
         this.termSurpriseBits[id] = 0;
         this.termFanIn[id] = 0;
@@ -2432,18 +2542,19 @@ class WaveSoANetwork {
         if (role === ROLE_CRYSTALLIZED) this.crystallizedCount++;
         return id;
     }
-    addBranch(srcId, dstId, z, genLo, genHi, genLen, outLo, outHi, outLen, outMask) {
+    addBranch(srcId, dstId, z, genLo, genHi, genLen, outBuf, outOff, outLen, outMask) {
         if (this.branchCount >= this.maxNodes) return -1;
         const id = this.branchCount++;
+        this.ensureBrWordCap(id);
+        const oLen = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
         this.brSrc[id] = srcId;
         this.brDst[id] = dstId;
         this.brZ[id] = clampDepth(z);
         this.brGenomeLo[id] = genLo >>> 0;
         this.brGenomeHi[id] = genHi >>> 0;
         this.brGenomeLen[id] = Math.max(1, Math.min(16, genLen));
-        this.brOutLo[id] = outLo >>> 0;
-        this.brOutHi[id] = outHi >>> 0;
-        this.brOutLen[id] = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
+        this.copySyms(outBuf, outOff, this.brOutSyms, id * WORD_STRIDE, oLen);
+        this.brOutLen[id] = oLen;
         this.brOutMask[id] = outMask >>> 0;
         this.brSurpriseBits[id] = OCTAVE;
         this.brSurpriseRatio[id] = OCTAVE_SQ >> 1;
@@ -2464,19 +2575,19 @@ class WaveSoANetwork {
         return id;
     }
     addExplicitHop(srcId, x, y, z, ops, presetWord = 'A') {
-        const p = packWordGroup(presetWord);
-        evaluatePackedWordGroup(p.lo, p.hi, p.len, 0, 0, 0, maxLenForDepth(z), _evalOut);
-        const tId = this.addTerminal(x, y, 0, z, 1, ROLE_CRYSTALLIZED, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+        const pLen = packWordGroupToBuf(presetWord, _scratchBuf, 0, maxLenForDepth(z));
+        evaluateWordBuf(_scratchBuf, 0, pLen, 0, 0, 0, maxLenForDepth(z), _evalBuf, 0, _evalMeta);
+        const tId = this.addTerminal(x, y, 0, z, 1, ROLE_CRYSTALLIZED, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
         const g = packGenome(ops);
-        const bId = this.addBranch(srcId, tId, z, g.lo, g.hi, g.len, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+        const bId = this.addBranch(srcId, tId, z, g.lo, g.hi, g.len, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
         return {
             terminalId: tId,
             branchId: bId
         };
     }
     initAlignedPorts(portCount) {
-        const seedPacked = packWordGroup('A');
-        evaluatePackedWordGroup(seedPacked.lo, seedPacked.hi, seedPacked.len, 0, 0, 0, 4, _evalOut);
+        const seedLen = packWordGroupToBuf('A', _scratchBuf, 0, 16);
+        evaluateWordBuf(_scratchBuf, 0, seedLen, 0, 0, 0, 16, _evalBuf, 0, _evalMeta);
         if (this.portLayout === 'circle') {
             const rInner = RING_RADIUS;
             for(let i = 0; i < portCount; i++){
@@ -2485,7 +2596,7 @@ class WaveSoANetwork {
                 const y = 0.5 + Math.sin(angle) * rInner;
                 const isMotor = (i & 1) === 1;
                 const role = isMotor ? ROLE_MOTOR_PORT : ROLE_INPUT_PORT;
-                const id = this.addTerminal(x, y, angle, 0, isMotor ? -1 : 1, role, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+                const id = this.addTerminal(x, y, angle, 0, isMotor ? -1 : 1, role, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
                 if (isMotor) this.motorPortIds.push(id);
                 else this.inputPortIds.push(id);
             }
@@ -2497,7 +2608,7 @@ class WaveSoANetwork {
                 const angle = -Math.PI / 2;
                 const isMotor = (i & 1) === 1;
                 const role = isMotor ? ROLE_MOTOR_PORT : ROLE_INPUT_PORT;
-                const id = this.addTerminal(x, y, angle, 0, isMotor ? -1 : 1, role, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+                const id = this.addTerminal(x, y, angle, 0, isMotor ? -1 : 1, role, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
                 if (isMotor) this.motorPortIds.push(id);
                 else this.inputPortIds.push(id);
             }
@@ -2527,7 +2638,7 @@ class WaveSoANetwork {
         const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
         return chunks[cy * 8 + cx];
     }
-    sproutOutwardBranch(parentId, worldPackedLo, worldPackedHi, worldPackedLen) {
+    sproutOutwardBranch(parentId, worldBuf, worldLen) {
         if (this.branchCount >= this.maxNodes) return -1;
         const px = this.termX[parentId];
         const py = this.termY[parentId];
@@ -2551,12 +2662,25 @@ class WaveSoANetwork {
         const stepDist = baseStep * (0.75 + this.rng() * (1 - absZ / (LAYER_MAX * 2)));
         const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
         const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
-        const seedLo = pRole === ROLE_INPUT_PORT ? worldPackedLo : this.termSurpriseMask[parentId] !== 0 ? surpriseMaskToPackedWord(this.termSurpriseMask[parentId]).lo : this.termArrLo[parentId];
-        const seedHi = pRole === ROLE_INPUT_PORT ? worldPackedHi : this.termArrHi[parentId];
-        const seedLen = pRole === ROLE_INPUT_PORT ? worldPackedLen : this.termArrLen[parentId];
+        let seedBuf;
+        let seedOff = 0;
+        let seedLen = 1;
+        if (pRole === ROLE_INPUT_PORT) {
+            seedBuf = worldBuf;
+            seedOff = 0;
+            seedLen = worldLen;
+        } else if (this.termSurpriseMask[parentId] !== 0) {
+            seedBuf = _scratchBuf;
+            seedOff = 0;
+            seedLen = surpriseMaskToBuf(this.termSurpriseMask[parentId], _scratchBuf, 0);
+        } else {
+            seedBuf = this.termArrSyms;
+            seedOff = parentId * WORD_STRIDE;
+            seedLen = this.termArrLen[parentId];
+        }
         const gen = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
         const maxLen = maxLenForDepth(nextZ);
-        evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
+        evaluateWordBuf(seedBuf, seedOff, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalBuf, 0, _evalMeta);
         let dstId = -1;
         if (nextZ === 0 && pZ !== 0 && this.motorPortIds.length > 0 && this.rng() < 3 / OCTAVE) {
             let bestM = this.motorPortIds[0];
@@ -2576,15 +2700,15 @@ class WaveSoANetwork {
             if (dstId !== -1) {
                 this.snappedCount++;
             } else {
-                const conductDir = _evalOut.slope > 0 ? 1 : _evalOut.slope < 0 ? -1 : nextZ !== 0 ? nextZ > 0 ? 1 : -1 : this.rng() < 0.5 ? 1 : -1;
-                dstId = this.addTerminal(nx, ny, angle, nextZ, conductDir, ROLE_CRYSTALLIZED, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+                const conductDir = _evalMeta.slope > 0 ? 1 : _evalMeta.slope < 0 ? -1 : nextZ !== 0 ? nextZ > 0 ? 1 : -1 : this.rng() < 0.5 ? 1 : -1;
+                dstId = this.addTerminal(nx, ny, angle, nextZ, conductDir, ROLE_CRYSTALLIZED, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
                 if (dstId === -1) return -1;
             }
         }
-        return this.addBranch(parentId, dstId, nextZ, gen.lo, gen.hi, gen.len, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+        return this.addBranch(parentId, dstId, nextZ, gen.lo, gen.hi, gen.len, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
     }
     growBurst(count, worldString) {
-        const wp = packWordGroup(worldString);
+        const wLen = packWordGroupToBuf(worldString, _burstBuf, 0, MAX_PACKED_SYMS);
         let added = 0;
         const limit = Math.min(count, this.maxNodes - this.branchCount);
         const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
@@ -2607,7 +2731,7 @@ class WaveSoANetwork {
                     continue;
                 }
             }
-            const bId = this.sproutOutwardBranch(parentId, wp.lo, wp.hi, wp.len);
+            const bId = this.sproutOutwardBranch(parentId, _burstBuf, wLen);
             if (bId >= 0) added++;
             else break;
         }
@@ -2616,8 +2740,8 @@ class WaveSoANetwork {
             if (this.termFanIn[mId] < 4 && this.branchCount < this.maxNodes) {
                 const srcId = this.inputPortIds[i % this.inputPortIds.length];
                 const gen = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
-                evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalOut);
-                this.addBranch(srcId, mId, 0, gen.lo, gen.hi, gen.len, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
+                evaluateWordBuf(_burstBuf, 0, wLen, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalBuf, 0, _evalMeta);
+                this.addBranch(srcId, mId, 0, gen.lo, gen.hi, gen.len, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
             }
         }
         return added;
@@ -2642,9 +2766,9 @@ class WaveSoANetwork {
         if (spatialChunkError !== undefined) {
             this.lastChunkError = spatialChunkError;
         }
-        const wp = packWordGroup(worldString);
-        evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, 0, 0, 0, MAX_PACKED_SYMS, _evalOut);
-        const worldMask = _evalOut.mask;
+        const wLen = packWordGroupToBuf(worldString, _worldBuf, 0, MAX_PACKED_SYMS);
+        evaluateWordBuf(_worldBuf, 0, wLen, 0, 0, 0, MAX_PACKED_SYMS, _evalBuf, 0, _evalMeta);
+        const worldMask = _evalMeta.mask;
         for(let i = 0; i < this.activeBranchCount; i++){
             const bId = this.activeBranchIds[i];
             const p = this.brPulse[bId];
@@ -2655,21 +2779,19 @@ class WaveSoANetwork {
         const budget = Math.min(this.branchCount, this.activeBudget, this.waveCur.length);
         for(let i = 0; i < this.inputPortIds.length; i++){
             const pid = this.inputPortIds[i];
-            this.termPredLo[pid] = wp.lo;
-            this.termPredHi[pid] = wp.hi;
-            this.termPredLen[pid] = wp.len;
+            const pOff = pid * WORD_STRIDE;
+            this.copySyms(_worldBuf, 0, this.termPredSyms, pOff, wLen);
+            this.termPredLen[pid] = wLen;
             this.termPredMask[pid] = worldMask;
-            this.termArrLo[pid] = wp.lo;
-            this.termArrHi[pid] = wp.hi;
-            this.termArrLen[pid] = wp.len;
+            this.copySyms(_worldBuf, 0, this.termArrSyms, pOff, wLen);
+            this.termArrLen[pid] = wLen;
             this.termLastHopTick[pid] = stamp;
             this.waveCurCount = this.enqueueOutgoing(pid, this.waveCur, this.waveCurCount, budget, stamp);
         }
         for(let i = 0; i < this.motorPortIds.length; i++){
             const mid = this.motorPortIds[i];
-            this.termPredLo[mid] = wp.lo;
-            this.termPredHi[mid] = wp.hi;
-            this.termPredLen[mid] = wp.len;
+            this.copySyms(_worldBuf, 0, this.termPredSyms, mid * WORD_STRIDE, wLen);
+            this.termPredLen[mid] = wLen;
             this.termPredMask[mid] = worldMask;
         }
         if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
@@ -2824,12 +2946,12 @@ class WaveSoANetwork {
         this.lastAvgSurprise = activeCount > 0 ? surpriseSum / activeCount : 0;
         const activeMotorId = bestFiredMotorId !== -1 ? bestFiredMotorId : this.totalMotorFires === 0 ? bestAnyMotorId : -1;
         if (activeMotorId !== -1) {
-            this.lastMotorWord = unpackWordGroup(this.termArrLo[activeMotorId], this.termArrHi[activeMotorId], this.termArrLen[activeMotorId]);
+            this.lastMotorWord = this.getTerminalWord(activeMotorId);
         }
         if (this.termCount > 0) {
             const deepId = deepestActiveId !== -1 ? deepestActiveId : this.termCount - 1;
             this.lastDeepestZ = this.termZ[deepId];
-            this.lastDeepestWord = unpackWordGroup(this.termArrLo[deepId], this.termArrHi[deepId], this.termArrLen[deepId]);
+            this.lastDeepestWord = this.getTerminalWord(deepId);
         }
         return this.getStats();
     }
@@ -2864,14 +2986,9 @@ class WaveSoANetwork {
         const srcId = this.brSrc[bId];
         const z = this.brZ[bId];
         const maxLen = maxLenForDepth(z);
-        const seedLo = this.termArrLo[srcId];
-        const seedHi = this.termArrHi[srcId];
-        const seedLen = this.termArrLen[srcId];
-        evaluatePackedWordGroup(seedLo, seedHi, seedLen, this.brGenomeLo[bId], this.brGenomeHi[bId], this.brGenomeLen[bId], maxLen, _evalOut);
-        this.brOutLo[bId] = _evalOut.lo;
-        this.brOutHi[bId] = _evalOut.hi;
-        this.brOutLen[bId] = _evalOut.len;
-        this.brOutMask[bId] = _evalOut.mask;
+        evaluateWordBuf(this.termArrSyms, srcId * WORD_STRIDE, this.termArrLen[srcId], this.brGenomeLo[bId], this.brGenomeHi[bId], this.brGenomeLen[bId], maxLen, this.brOutSyms, bId * WORD_STRIDE, _evalMeta);
+        this.brOutLen[bId] = _evalMeta.len;
+        this.brOutMask[bId] = _evalMeta.mask;
     }
     commitWinningPrediction(tId) {
         let cur = this.termFirstIn[tId];
@@ -2896,19 +3013,18 @@ class WaveSoANetwork {
             hops++;
         }
         if (bestId === -1) return;
+        const tOff = tId * WORD_STRIDE;
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && secondId !== -1 && this.brSurpriseRatio[bestId] > OCTAVE && this.brOutMask[bestId] !== this.brOutMask[secondId]) {
             const compMask = inhibit32(this.brOutMask[bestId], this.brOutMask[secondId]);
             if (compMask !== 0) {
-                const compWord = surpriseMaskToPackedWord(compMask);
-                this.termArrLo[tId] = compWord.lo;
-                this.termArrHi[tId] = compWord.hi;
-                this.termArrLen[tId] = compWord.len;
+                const compLen = surpriseMaskToBuf(compMask, this.termArrSyms, tOff);
+                this.termArrLen[tId] = compLen;
                 return;
             }
         }
-        this.termArrLo[tId] = this.brOutLo[bestId];
-        this.termArrHi[tId] = this.brOutHi[bestId];
-        this.termArrLen[tId] = this.brOutLen[bestId];
+        const bLen = this.brOutLen[bestId];
+        this.copySyms(this.brOutSyms, bestId * WORD_STRIDE, this.termArrSyms, tOff, bLen);
+        this.termArrLen[tId] = bLen;
     }
     resolveConvergentTerminal(tId) {
         const bId = this.termFirstIn[tId];
@@ -2940,9 +3056,9 @@ class WaveSoANetwork {
         const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
         const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestRatio > 3 * OCTAVE && (this.tick & OCTAVE - 1) === 0) {
-            this.termPredLo[tId] = this.brOutLo[bestId];
-            this.termPredHi[tId] = this.brOutHi[bestId];
-            this.termPredLen[tId] = this.brOutLen[bestId];
+            const bLen = this.brOutLen[bestId];
+            this.copySyms(this.brOutSyms, bestId * WORD_STRIDE, this.termPredSyms, tId * WORD_STRIDE, bLen);
+            this.termPredLen[tId] = bLen;
             this.termPredMask[tId] = this.brOutMask[bestId];
         }
         cur = bId;
@@ -2993,7 +3109,7 @@ class WaveSoANetwork {
                     if (!isFrozen && this.brTrust[cur] <= this.pruneThreshold && (this.tick + cur & OCTAVE - 1) === 0) {
                         let nextG;
                         if (this.rng() >= 1 / OCTAVE) {
-                            const edit = synthesizeDirectedOperator(this.brOutLo[bestId], this.brOutHi[bestId], this.brOutLen[bestId], this.termPredLo[tId], this.termPredHi[tId], this.termPredLen[tId], bestExcess, bestDeficit);
+                            const edit = synthesizeDirectedOperatorFromBuf(this.brOutSyms, bestId * WORD_STRIDE, this.brOutLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], bestExcess, bestDeficit);
                             nextG = applyDirectedEditToGenome(this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], edit);
                         } else {
                             nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
@@ -3039,10 +3155,19 @@ class WaveSoANetwork {
         dv.setUint32(20, this.portLayout === 'circle' ? 0 : 1, true);
         let off = 24;
         for(let i = 0; i < tN; i++){
+            const sOff = i * WORD_STRIDE;
+            const pLen = Math.min(12, this.termPredLen[i]);
+            let lo = 0;
+            let hi = 0;
+            for(let k = 0; k < pLen; k++){
+                const s = this.termPredSyms[sOff + k] & 0x1f;
+                if (k < 6) lo = (lo | s << k * 5) >>> 0;
+                else hi = (hi | s << (k - 6) * 5) >>> 0;
+            }
             dv.setFloat32(off, this.termX[i], true);
             dv.setFloat32(off + 4, this.termY[i], true);
-            dv.setUint32(off + 8, this.termPredLo[i], true);
-            dv.setUint32(off + 12, this.termPredHi[i], true);
+            dv.setUint32(off + 8, lo, true);
+            dv.setUint32(off + 12, hi, true);
             dv.setUint32(off + 16, this.termPredMask[i], true);
             dv.setInt8(off + 20, this.termZ[i]);
             dv.setInt8(off + 21, this.termDir[i]);
@@ -3074,7 +3199,7 @@ class WaveSoANetwork {
             cur = this.brNextIn[cur];
             hops++;
         }
-        const sWord = surpriseMaskToPackedWord(this.termSurpriseMask[id]);
+        const sLen = surpriseMaskToBuf(this.termSurpriseMask[id], _scratchBuf, 0);
         return {
             id,
             x: this.termX[id],
@@ -3082,10 +3207,10 @@ class WaveSoANetwork {
             z: this.termZ[id],
             dir: this.termDir[id],
             role: this.termRole[id],
-            presetPredWord: unpackWordGroup(this.termPredLo[id], this.termPredHi[id], this.termPredLen[id]),
+            presetPredWord: this.getTerminalPredWord(id),
             presetPredMask: this.termPredMask[id],
-            arrivingWord: unpackWordGroup(this.termArrLo[id], this.termArrHi[id], this.termArrLen[id]),
-            surpriseWord: this.termSurpriseMask[id] === 0 ? 'SILENT (0)' : unpackWordGroup(sWord.lo, sWord.hi, sWord.len),
+            arrivingWord: this.getTerminalWord(id),
+            surpriseWord: this.termSurpriseMask[id] === 0 ? 'SILENT (0)' : unpackWordGroupFromBuf(_scratchBuf, 0, sLen),
             surpriseBits: this.termSurpriseBits[id],
             fanIn: this.termFanIn[id],
             lastHopTick: this.termLastHopTick[id],
@@ -3104,7 +3229,7 @@ class WaveSoANetwork {
             genomeLo: this.brGenomeLo[id],
             genomeHi: this.brGenomeHi[id],
             genomeLen: this.brGenomeLen[id],
-            outWord: unpackWordGroup(this.brOutLo[id], this.brOutHi[id], this.brOutLen[id]),
+            outWord: this.getBranchOutWord(id),
             outMask: this.brOutMask[id],
             surpriseBits: this.brSurpriseBits[id],
             surpriseRatio: this.brSurpriseRatio[id] / OCTAVE_SQ,
@@ -3165,8 +3290,8 @@ class WaveSoANetwork {
             const hasTerm = tid >= 0 && tid < this.termCount;
             const tCount = this.depthTermCounts[idx];
             if (!hasTerm && tCount === 0 && z !== 0) continue;
-            const word = hasTerm ? unpackWordGroup(this.termArrLo[tid], this.termArrHi[tid], this.termArrLen[tid]) : '';
-            const predWord = hasTerm ? unpackWordGroup(this.termPredLo[tid], this.termPredHi[tid], this.termPredLen[tid]) : '';
+            const word = hasTerm ? this.getTerminalWord(tid) : '';
+            const predWord = hasTerm ? this.getTerminalPredWord(tid) : '';
             const surprise = this.depthSurpriseN[idx] > 0 ? this.depthSurpriseSum[idx] / this.depthSurpriseN[idx] : hasTerm ? this.termSurpriseBits[tid] / 32 : 0;
             const energy = Math.min(1, this.depthActiveCount[idx] / maxAct);
             layers.push({
@@ -3196,7 +3321,7 @@ class WaveSoANetwork {
             motorPorts.push({
                 index: i,
                 terminalId: mid,
-                word: unpackWordGroup(this.termArrLo[mid], this.termArrHi[mid], this.termArrLen[mid]),
+                word: this.getTerminalWord(mid),
                 charge: Math.min(100, Math.round(this.termFireCharge[mid] / MOTOR_FIRE_THRESHOLD * 100)),
                 firedThisTick: (this.motorFiredMask & 1 << i) !== 0,
                 lastFireTick: this.termFiredTick[mid],
@@ -3226,8 +3351,8 @@ class WaveSoANetwork {
         for(let i = 0; i < chosenIds.length; i++){
             const id = chosenIds[i];
             const lastHop = this.termLastHopTick[id];
-            const arrWord = unpackWordGroup(this.termArrLo[id], this.termArrHi[id], this.termArrLen[id]);
-            const predWord = unpackWordGroup(this.termPredLo[id], this.termPredHi[id], this.termPredLen[id]);
+            const arrWord = this.getTerminalWord(id);
+            const predWord = this.getTerminalPredWord(id);
             terminals.push({
                 id,
                 x: this.termX[id],
@@ -3255,8 +3380,10 @@ class WaveSoANetwork {
         };
     }
     getStats() {
-        const brainBytesAllocated = this.maxNodes * (58 + 44);
-        const brainBytesUsed = this.termCount * 58 + this.branchCount * 44;
+        const wordArenaAllocated = (this.termWordCap * 2 + this.brWordCap) * WORD_STRIDE;
+        const wordArenaUsed = (this.termCount * 2 + this.branchCount) * WORD_STRIDE;
+        const brainBytesAllocated = this.maxNodes * (42 + 36) + wordArenaAllocated;
+        const brainBytesUsed = this.termCount * 42 + this.branchCount * 36 + wordArenaUsed;
         const depthProfile = [];
         for(let idx = 0; idx < LAYER_COUNT; idx++){
             const z = idx + LAYER_MIN;
@@ -3709,7 +3836,7 @@ function encodeWaveformToWaveWord(rawValues, prevRatios, opts = {}) {
     return encodeRatiosToWaveWord(ratios, prevRatios, opts, supportSpan, flat);
 }
 function encodeRatiosToWaveWord(inputRatios, prevRatios, opts = {}, supportSpan = 1, isFlat = false) {
-    const budget = Math.max(3, Math.min(12, opts.symbolBudget ?? 7));
+    const budget = Math.max(3, Math.min(64, opts.symbolBudget ?? 16));
     const minRatio = opts.minBandRatio ?? 0.065;
     const splitValleys = opts.splitValleys ?? true;
     let sum = 0;
@@ -3801,11 +3928,12 @@ function encodeRatiosToWaveWord(inputRatios, prevRatios, opts = {}, supportSpan 
         0,
         0
     ];
+    const maxPerBand = Math.max(4, Math.min(24, Math.ceil(budget * 0.6)));
     let allocated = 0;
     for(let b = 0; b < 8; b++){
         if (!activeMask[b]) continue;
         const c = Math.max(1, Math.round(ratios[b] / activeRatioSum * budget));
-        counts[b] = Math.min(4, c);
+        counts[b] = Math.min(maxPerBand, c);
         allocated += counts[b];
     }
     while(allocated > budget){
@@ -3940,7 +4068,7 @@ class SoundToWordPipeline {
     prevRatios = null;
     mode = 'manual';
     probeType = 'bird_chirp';
-    symbolBudget = 7;
+    symbolBudget = 16;
     lastRms = 0;
     micSignalDetected = false;
     micError = null;
@@ -4396,8 +4524,8 @@ function drawRadialBarcode(ctx, cx, cy, innerR, outerR, wordGroup, opts = {}) {
     const boundarySet = new Set(bc.wordBoundaries);
     const wordCount = Math.max(1, bc.wordBoundaries.length + 1);
     const targetMinBars = style === 'lines' ? 68 : 44;
-    const subPerDigit = Math.max(2, Math.min(28, Math.ceil(targetMinBars / Math.max(1, digits.length))));
-    const wordGapSlots = wordCount > 1 ? Math.max(3, Math.min(6, Math.round(subPerDigit * 0.85))) : 2;
+    const subPerDigit = Math.max(1, Math.min(28, Math.ceil(targetMinBars / Math.max(1, digits.length))));
+    const wordGapSlots = wordCount > 1 ? Math.max(2, Math.min(6, Math.round(subPerDigit * 0.85))) : 2;
     const slots = [];
     for(let g = 0; g < Math.max(1, wordGapSlots - 1); g++){
         slots.push({
@@ -4942,7 +5070,7 @@ class WaveHybridRenderer {
     }
     drawTerminalBarcodeCallout(ctx, W, H, net, tId, opts) {
         const p = this.worldToScreen(net.termX[tId], net.termY[tId], W, H, opts);
-        const liveWord = unpackWordGroup(net.termArrLo[tId], net.termArrHi[tId], net.termArrLen[tId]);
+        const liveWord = net.getTerminalWord(tId);
         const outerR = 54;
         const innerR = 22;
         let cx = p.x + outerR + 24;
@@ -5499,9 +5627,9 @@ function mountWaveCpuV2(root) {
               </div>
               <div id="spectrumChart" class="spectrum-chart" aria-label="8-band relative ratio container A to H"></div>
               <div class="slider-row">
-                <span title="Symbol Budget">SYM</span>
-                <input id="filterBudgetSlider" type="range" min="3" max="10" value="7" />
-                <span id="filterBudgetVal" class="badge-tag">7</span>
+                <span title="Symbol Budget (3..64 letters)">SYM</span>
+                <input id="filterBudgetSlider" type="range" min="3" max="64" value="16" />
+                <span id="filterBudgetVal" class="badge-tag">16</span>
                 <span title="Carrier Frequency Lens">Hz</span>
                 <input id="carrierSlider" type="range" min="110" max="440" step="10" value="220" style="max-width:110px;" />
                 <span id="carrierVal" class="badge-tag">220</span>

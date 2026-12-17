@@ -116,9 +116,9 @@ test('continuous symmetric ±64 depth gradient slows signal speed and expands ma
   assert.equal(speedStrideForDepth(0), 1);
   assert.ok(speedStrideForDepth(64) > speedStrideForDepth(0));
   assert.equal(speedStrideForDepth(-64), speedStrideForDepth(64));
-  assert.equal(maxLenForDepth(0), 4);
-  assert.equal(maxLenForDepth(64), 12);
-  assert.equal(maxLenForDepth(-64), 12);
+  assert.equal(maxLenForDepth(0), 16);
+  assert.equal(maxLenForDepth(64), 64);
+  assert.equal(maxLenForDepth(-64), 64);
   for (let z = 1; z <= 64; z++) {
     assert.ok(speedStrideForDepth(z) >= speedStrideForDepth(z - 1));
     assert.ok(maxLenForDepth(z) >= maxLenForDepth(z - 1));
@@ -726,4 +726,39 @@ test('Live SoundToWordPipeline captures changing acoustic shapes into World Bit-
   assert.ok(r1.wordString !== r2.wordString, `Expected distinct sound shapes to encode distinct words (${r1.wordString} vs ${r2.wordString})`);
   assert.ok(inWord1 !== inWord2, `Expected IN ports to receive live sound words (${inWord1} vs ${inWord2})`);
   assert.ok(diffWords > 100, `Expected World Bit-Board to change visually with incoming sound (diffWords=${diffWords})`);
+});
+
+test('Expanded 64-symbol word arenas, 64-digit circular barcodes, high-budget pipeline, and demand-grown 12K+ burst', async () => {
+  const { MAX_PACKED_SYMS, packWordGroupToBuf, unpackWordGroupFromBuf } = await import('../src/grammar.ts');
+  assert.equal(MAX_PACKED_SYMS, 64);
+
+  const longWord = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ ABCDEFGHIJKLMN OPQRSTUVWXYZ';
+  assert.ok(longWord.length > 50);
+
+  // 1. Lossless 64-symbol buffer round-trip (no 12-letter truncation!)
+  const buf = new Uint8Array(MAX_PACKED_SYMS);
+  const len = packWordGroupToBuf(longWord, buf, 0, MAX_PACKED_SYMS);
+  assert.equal(len, longWord.length);
+  assert.equal(unpackWordGroupFromBuf(buf, 0, len), longWord);
+
+  // 2. Circular octal barcode encodes up to 64 digits (not capped at 10!)
+  const bc = wordGroupToOctalBarcode(longWord);
+  assert.ok(bc.digits.length >= 48, `Expected >= 48 positional octal digits (got ${bc.digits.length})`);
+
+  // 3. WaveSoANetwork stores and propagates > 40-letter words through IN ports and deep z=64 hops + grows past 8,192 arena cap!
+  const net = new WaveSoANetwork({ maxNodes: 32768, portCount: 8, growthPerTick: 0, seed: 6400 });
+  const deepHop = net.addExplicitHop(net.inputPortIds[0], 0.3, 0.3, 64, [{ op: OP_APP, dir: DIR_R }], longWord);
+  assert.equal(net.getTerminalPredWord(deepHop.terminalId), longWord);
+  net.step(longWord);
+  assert.equal(net.getTerminalWord(net.inputPortIds[0]), longWord);
+
+  const grown = net.growBurst(10_000, longWord);
+  assert.equal(grown, 10_000);
+  assert.ok(net.branchCount > 10_000);
+
+  // 4. Sound-to-Word pipeline supports high symbolBudget (e.g., 48 symbols) cleanly
+  const ecg = sampleWaveformProbe('bio_ecg', 0.4);
+  const hiRes = encodeWaveformToWaveWord(ecg, null, { symbolBudget: 48 });
+  const letterCount = hiRes.words.join('').length;
+  assert.ok(letterCount >= 28, `Expected high-resolution wave container >= 28 letters at budget 48 (got ${letterCount}: ${hiRes.wordString})`);
 });

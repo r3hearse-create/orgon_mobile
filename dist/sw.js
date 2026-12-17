@@ -1,4 +1,4 @@
-const CACHE_NAME = 'orgon-mobile-v3.3-cache';
+const CACHE_NAME = 'orgon-mobile-v3.4-cache';
 const ASSETS = ['./', './index.html', './wave-cpu.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

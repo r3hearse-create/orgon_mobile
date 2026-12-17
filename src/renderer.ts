@@ -10,7 +10,6 @@ import {
   OP_NEW,
   OP_ROT,
   unpackGenome,
-  unpackWordGroup,
   wordGroupToOctalBarcode,
   type Operator,
 } from './grammar.ts';
@@ -64,8 +63,8 @@ export function drawRadialBarcode(
   // Build radial slots: expand each octal digit into crisp barcode sub-bars (guard + value + bit-parity)
   // and insert clean EMPTY angular spaces between separate words!
   const targetMinBars = style === 'lines' ? 68 : 44;
-  const subPerDigit = Math.max(2, Math.min(28, Math.ceil(targetMinBars / Math.max(1, digits.length))));
-  const wordGapSlots = wordCount > 1 ? Math.max(3, Math.min(6, Math.round(subPerDigit * 0.85))) : 2;
+  const subPerDigit = Math.max(1, Math.min(28, Math.ceil(targetMinBars / Math.max(1, digits.length))));
+  const wordGapSlots = wordCount > 1 ? Math.max(2, Math.min(6, Math.round(subPerDigit * 0.85))) : 2;
 
   // Slot value: 0 = empty angular space (word separator), 1..8 = radial bar height level
   const slots: Array<{ level: number; weight: number }> = [];
@@ -773,7 +772,7 @@ export class WaveHybridRenderer {
     opts: RenderOptions,
   ): void {
     const p = this.worldToScreen(net.termX[tId], net.termY[tId], W, H, opts);
-    const liveWord = unpackWordGroup(net.termArrLo[tId], net.termArrHi[tId], net.termArrLen[tId]);
+    const liveWord = net.getTerminalWord(tId);
     const outerR = 54;
     const innerR = 22;
 
