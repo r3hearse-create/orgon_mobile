@@ -632,3 +632,67 @@ test('Signed ±64 Layer Architecture (-64..+64) stores full Int8 depth and grows
   assert.ok(negCount > 20, `Expected natural negative-layer growth (-z), got ${negCount}`);
   assert.ok(minZ < 0 && maxZ > 0, `Expected bidirectional layer span (minZ=${minZ}, maxZ=${maxZ})`);
 });
+
+test('Dense 8-16 operator chains per branch and high-inertia sticky operator permanence', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1600,
+    growthPerTick: 7,
+    seed: 1616,
+  });
+
+  // Verify newly sprouted branches carry dense 8..16 operator chains (1..2 full octaves)
+  let minLen = 99;
+  let maxLen = 0;
+  let sumLen = 0;
+  for (let b = 0; b < net.branchCount; b++) {
+    const l = net.brGenomeLen[b];
+    if (l < minLen) minLen = l;
+    if (l > maxLen) maxLen = l;
+    sumLen += l;
+  }
+  const avgLen = sumLen / Math.max(1, net.branchCount);
+  assert.ok(minLen >= 8 && maxLen <= 16, `Expected 8..16 ops/branch (got ${minLen}..${maxLen})`);
+  assert.ok(avgLen >= 10, `Expected dense average operator count >= 10 (got ${avgLen.toFixed(1)})`);
+
+  // Rapid sticky permanence: within 24 ticks of steady input, substantial fraction locks permanently
+  let stats = net.getStats();
+  for (let t = 0; t < 24; t++) {
+    stats = net.step('ABC CBA');
+  }
+  assert.ok(
+    stats.permanentBranches >= 10,
+    `Expected rapid sticky permanence >= 10 permanent branches within 24 ticks (got ${stats.permanentBranches})`,
+  );
+
+  // Snapshot all locked branches and verify zero mutation under 40 ticks of novel input
+  const lockedSnaps: Array<{ id: number; lo: number; hi: number; len: number }> = [];
+  for (let b = 0; b < net.branchCount; b++) {
+    if (net.brFlags[b] & FLAG_PERMANENT) {
+      lockedSnaps.push({
+        id: b,
+        lo: net.brGenomeLo[b],
+        hi: net.brGenomeHi[b],
+        len: net.brGenomeLen[b],
+      });
+    }
+  }
+  const prunesBefore = stats.prunedCount;
+  for (let t = 0; t < 40; t++) {
+    stats = net.step(t % 2 === 0 ? 'IJK XYZ' : 'ABCDEF');
+  }
+  for (const s of lockedSnaps) {
+    assert.ok((net.brFlags[s.id] & FLAG_PERMANENT) !== 0);
+    assert.equal(net.brGenomeLo[s.id], s.lo);
+    assert.equal(net.brGenomeHi[s.id], s.hi);
+    assert.equal(net.brGenomeLen[s.id], s.len);
+  }
+  // Low rewrite churn relative to total branches due to octave-refractory inertia
+  const prunesDuring = stats.prunedCount - prunesBefore;
+  assert.ok(
+    prunesDuring < stats.branchCount * 0.5,
+    `Expected calm low-churn operator inertia (prunesDuring=${prunesDuring}, branches=${stats.branchCount})`,
+  );
+});

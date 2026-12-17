@@ -617,7 +617,7 @@ export class WaveSoANetwork {
   }
 
   private randomChiralGenome(len: number): { lo: number; hi: number; len: number } {
-    const count = Math.max(1, Math.min(12, len));
+    const count = Math.max(1, Math.min(16, len));
     let lo = 0;
     let hi = 0;
     for (let i = 0; i < count; i++) {
@@ -689,7 +689,8 @@ export class WaveSoANetwork {
     const seedHi = pRole === ROLE_INPUT_PORT ? worldPackedHi : this.termArrHi[parentId];
     const seedLen = pRole === ROLE_INPUT_PORT ? worldPackedLen : this.termArrLen[parentId];
 
-    const gen = this.randomChiralGenome(2 + ((this.rng() * 4) | 0));
+    // Dense chiral spine: 8..16 operators (1 to 2 full Base-8 octaves per branch!)
+    const gen = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
     const maxLen = maxLenForDepth(nextZ);
     evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
 
@@ -791,7 +792,7 @@ export class WaveSoANetwork {
       const mId = this.motorPortIds[i];
       if (this.termFanIn[mId] < 4 && this.branchCount < this.maxNodes) {
         const srcId = this.inputPortIds[i % this.inputPortIds.length];
-        const gen = this.randomChiralGenome(2 + ((this.rng() * 4) | 0));
+        const gen = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
         evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalOut);
         this.addBranch(srcId, mId, 0, gen.lo, gen.hi, gen.len, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
       }
@@ -1253,18 +1254,31 @@ export class WaveSoANetwork {
         this.brEligibility[cur] = OCTAVE;
 
         if (bestRatio <= OCTAVE) {
-          // Harmonic match (rho_s <= 1/8): strengthen trust & accumulate squared-octave myelination (8^2 = 64)
-          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + (OCTAVE >> 1));
-          const gain = (bestErr === 0 ? OCTAVE : OCTAVE >> 1) + spatialLockedBonus;
+          // Harmonic match (rho_s <= 1/8): rapid ratchet myelination (4 exact or 8 harmonic hits -> FLAG_PERMANENT!)
+          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
+          const gain = (bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2;
           const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
+          this.brConsolidation[cur] = nextCons;
+          if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
+            this.brFlags[cur] |= FLAG_PERMANENT;
+            this.brConsolidation[cur] = CONSOLIDATION_THRESHOLD;
+            this.permanentBranches++;
+          }
+        } else if (bestRatio <= 3 * OCTAVE) {
+          // Moderate winning resonance (rho_s <= 3/8): steadily build sticky consolidation toward permanence
+          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
+          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1));
           this.brConsolidation[cur] = nextCons;
           if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
             this.brFlags[cur] |= FLAG_PERMANENT;
             this.permanentBranches++;
           }
         } else if (!isPerm) {
-          this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 2);
-          if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
+          this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 1);
+          // Ratchet stability: once half-consolidated (>= 32), consolidation never erodes!
+          if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+            this.brConsolidation[cur]--;
+          }
         }
       } else {
         this.brFlags[cur] &= ~FLAG_WINNER;
@@ -1274,12 +1288,20 @@ export class WaveSoANetwork {
         } else {
           const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
           if (deltaRatio > 0) {
-            // Dimensionless trust decay proportional to excess relative surprise ratio
-            const decay = Math.max(2, Math.min(OCTAVE * 2, Math.ceil(deltaRatio / 4)));
+            // High structural inertia: gentle 1-2 trust decay instead of rapid wipeout
+            const decay = deltaRatio > OCTAVE * 2 ? 2 : 1;
             this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
-            if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
+            if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+              this.brConsolidation[cur]--;
+            }
           }
-          if (this.brTrust[cur] <= this.pruneThreshold) {
+          // Octave-refractory plasticity gate: never rewrite frozen branches or thrash every tick!
+          const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
+          if (
+            !isFrozen &&
+            this.brTrust[cur] <= this.pruneThreshold &&
+            ((this.tick + cur) & (OCTAVE - 1)) === 0
+          ) {
             // Axiom 6: Ratio-Directed Chiral Synthesis (7/8 directed structural edit, 1/8 novelty floor)
             let nextG: { lo: number; hi: number; len: number };
             if (this.rng() >= 1 / OCTAVE) {
@@ -1300,7 +1322,7 @@ export class WaveSoANetwork {
                 edit,
               );
             } else {
-              nextG = this.randomChiralGenome(2 + ((this.rng() * 4) | 0));
+              nextG = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
             }
             this.brGenomeLo[cur] = nextG.lo;
             this.brGenomeHi[cur] = nextG.hi;

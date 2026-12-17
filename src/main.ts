@@ -1167,32 +1167,34 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         togglePermBtn.className = isPerm ? 'retro-btn is-black' : 'retro-btn';
       }
 
-      // Draw crisp interactive vertical vector-line glyph SVG
+      // Draw crisp interactive vertical vector-line glyph SVG (all up to 16 closely packed operators!)
       const cx = 75;
-      const topY = 22;
-      const termY = 186;
-      const stepY = ops.length > 0 ? Math.min(24, Math.floor((termY - 28 - topY) / ops.length)) : 24;
+      const topY = 18;
+      const termY = 192;
+      const shownOps = ops.slice(0, 16);
+      const availH = termY - 18 - topY;
+      const stepY = shownOps.length > 0 ? Math.min(10.5, availH / shownOps.length) : 10.5;
 
       let inner = `
-        <text x="${cx}" y="15" text-anchor="middle" font-size="11" font-family="monospace" font-weight="800" fill="#000">SEED A</text>
-        <line x1="${cx}" y1="${topY}" x2="${cx}" y2="${termY - 12}" stroke="${isPerm ? '#00B800' : '#000'}" stroke-width="${isPerm ? '3' : '2.2'}" />
+        <text x="${cx}" y="13" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">SEED A (${shownOps.length} OPS)</text>
+        <line x1="${cx}" y1="${topY}" x2="${cx}" y2="${termY - 11}" stroke="${isPerm ? '#00B800' : '#000'}" stroke-width="${isPerm ? '2.8' : '2'}" />
       `;
 
-      ops.slice(0, 6).forEach((op, idx) => {
-        const y = topY + 18 + idx * stepY;
+      shownOps.forEach((op, idx) => {
+        const y = topY + 6 + idx * stepY;
         const drawSide = (side: -1 | 1) => {
           if (op.op === OP_APP) {
-            return `<circle cx="${cx + side * 14}" cy="${y}" r="3.4" fill="#000" />`;
+            return `<circle cx="${cx + side * 8.5}" cy="${y}" r="2.2" fill="#000" />`;
           }
           if (op.op === OP_DUP) {
-            const px = cx + side * 14;
-            return `<line x1="${cx}" y1="${y}" x2="${px}" y2="${y}" stroke="#000" stroke-width="1.8" />
-                    <line x1="${px}" y1="${y - 6}" x2="${px}" y2="${y + 6}" stroke="#000" stroke-width="2" />`;
+            const px = cx + side * 8.5;
+            return `<line x1="${cx}" y1="${y}" x2="${px}" y2="${y}" stroke="#000" stroke-width="1.4" />
+                    <line x1="${px}" y1="${y - 3.4}" x2="${px}" y2="${y + 3.4}" stroke="#000" stroke-width="1.6" />`;
           }
           if (op.op === OP_NEW) {
-            return `<line x1="${cx}" y1="${y}" x2="${cx + side * 12}" y2="${y}" stroke="#000" stroke-width="2" />`;
+            return `<line x1="${cx}" y1="${y}" x2="${cx + side * 8.5}" y2="${y}" stroke="#000" stroke-width="1.6" />`;
           }
-          return `<circle cx="${cx + side * 14}" cy="${y}" r="3.6" fill="#fff" stroke="#000" stroke-width="1.8" />`;
+          return `<circle cx="${cx + side * 8.5}" cy="${y}" r="2.4" fill="#fff" stroke="#000" stroke-width="1.4" />`;
         };
 
         let g = '';
@@ -1200,9 +1202,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         if (op.dir === DIR_R || op.dir === DIR_B) g += drawSide(1);
         inner += `
           <g class="micro-op" data-idx="${idx}" style="cursor:${isPerm ? 'not-allowed' : 'pointer'};">
-            <rect x="${cx - 34}" y="${y - 10}" width="68" height="20" fill="transparent" />
+            <rect x="${cx - 28}" y="${y - 4.5}" width="56" height="9" fill="transparent" />
             ${g}
-            <text x="${cx + 42}" y="${y + 4}" font-size="10" font-family="monospace" font-weight="800" fill="${isPerm ? '#00B800' : '#0000FF'}">${OP_NAMES[op.op]}</text>
+            <text x="${cx + 22}" y="${y + 3}" font-size="8" font-family="monospace" font-weight="800" fill="${isPerm ? '#00B800' : '#0000FF'}">${OP_NAMES[op.op]}</text>
           </g>
         `;
       });
@@ -1210,10 +1212,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const dirSym = dst ? (dst.dir > 0 ? '↑' : dst.dir < 0 ? '↓' : '●') : '●';
       const ringCol = isPerm || b.flags & FLAG_WINNER || b.flags & FLAG_FROZEN ? '#00B800' : '#0000FF';
       inner += `
-        <circle cx="${cx + 2}" cy="${termY + 2}" r="11" fill="#000" />
-        <circle cx="${cx}" cy="${termY}" r="11" fill="#fff" stroke="${ringCol}" stroke-width="2.4" />
-        <text x="${cx}" y="${termY + 4}" text-anchor="middle" font-size="11" font-family="monospace" font-weight="800" fill="${ringCol}">${dirSym}</text>
-        <text x="${cx}" y="${termY + 24}" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">${isPerm ? 'PERMANENT' : 'INHIBIT'} · z=${b.z}</text>
+        <circle cx="${cx + 2}" cy="${termY + 2}" r="10" fill="#000" />
+        <circle cx="${cx}" cy="${termY}" r="10" fill="#fff" stroke="${ringCol}" stroke-width="2.2" />
+        <text x="${cx}" y="${termY + 3.5}" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="${ringCol}">${dirSym}</text>
+        <text x="${cx}" y="${termY + 21}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="800" fill="#000">${isPerm ? 'PERMANENT' : 'INHIBIT'} · z=${b.z}</text>
       `;
       svg.innerHTML = inner;
 
@@ -1242,7 +1244,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const rhoPct = Math.round(b.surpriseRatio * 100);
       readout.innerHTML = `
         <div class="trace-row"><strong>BR #${b.id} (z=${b.z})</strong>${status}</div>
-        <div class="trace-row"><span>HEX (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
+        <div class="trace-row"><span>HEX (${b.genomeLen} ops · ${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
         <div class="trace-row"><span>WORD</span><strong>${b.outWord}</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
         <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
@@ -1252,9 +1254,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
           <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
         </div>
         <div class="consol-track"><div class="consol-fill" style="width:${isPerm ? 100 : consolPct}%;background:${isPerm ? '#000000' : '#00B800'};"></div></div>
-        <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;">
+        <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;max-height:142px;overflow-y:auto;">
           ${trace
-            .slice(0, 6)
+            .slice(0, 16)
             .map((st, idx) => `<div class="trace-row"><span>${idx + 1}. ${OP_NAMES[st.op.op]}(${DIR_NAMES[st.op.dir]})</span><strong>${st.result}</strong></div>`)
             .join('')}
         </div>

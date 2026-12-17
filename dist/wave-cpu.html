@@ -1459,12 +1459,12 @@ function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLe
         }
     };
 }
-function applyDirectedEditToGenome(lo, hi, len, edit, maxOps = 12) {
+function applyDirectedEditToGenome(lo, hi, len, edit, maxOps = 16) {
     let nLo = lo >>> 0;
     let nHi = hi >>> 0;
     let nLen = Math.max(1, Math.min(maxOps, len));
     if (edit.action === 'trim') {
-        if (nLen > 1) {
+        if (nLen > 4) {
             nLen--;
             if (nLen < 8) nLo = (nLo & ~(0xf << nLen * 4)) >>> 0;
             else nHi = (nHi & ~(0xf << (nLen - 8) * 4)) >>> 0;
@@ -2474,7 +2474,7 @@ class WaveSoANetwork {
         }
     }
     randomChiralGenome(len) {
-        const count = Math.max(1, Math.min(12, len));
+        const count = Math.max(1, Math.min(16, len));
         let lo = 0;
         let hi = 0;
         for(let i = 0; i < count; i++){
@@ -2524,7 +2524,7 @@ class WaveSoANetwork {
         const seedLo = pRole === ROLE_INPUT_PORT ? worldPackedLo : this.termSurpriseMask[parentId] !== 0 ? surpriseMaskToPackedWord(this.termSurpriseMask[parentId]).lo : this.termArrLo[parentId];
         const seedHi = pRole === ROLE_INPUT_PORT ? worldPackedHi : this.termArrHi[parentId];
         const seedLen = pRole === ROLE_INPUT_PORT ? worldPackedLen : this.termArrLen[parentId];
-        const gen = this.randomChiralGenome(2 + (this.rng() * 4 | 0));
+        const gen = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
         const maxLen = maxLenForDepth(nextZ);
         evaluatePackedWordGroup(seedLo, seedHi, seedLen, gen.lo, gen.hi, gen.len, maxLen, _evalOut);
         let dstId = -1;
@@ -2585,7 +2585,7 @@ class WaveSoANetwork {
             const mId = this.motorPortIds[i];
             if (this.termFanIn[mId] < 4 && this.branchCount < this.maxNodes) {
                 const srcId = this.inputPortIds[i % this.inputPortIds.length];
-                const gen = this.randomChiralGenome(2 + (this.rng() * 4 | 0));
+                const gen = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
                 evaluatePackedWordGroup(wp.lo, wp.hi, wp.len, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalOut);
                 this.addBranch(srcId, mId, 0, gen.lo, gen.hi, gen.len, _evalOut.lo, _evalOut.hi, _evalOut.len, _evalOut.mask);
             }
@@ -2923,17 +2923,28 @@ class WaveSoANetwork {
                 this.brFlags[cur] |= FLAG_WINNER;
                 this.brEligibility[cur] = OCTAVE;
                 if (bestRatio <= OCTAVE) {
-                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + (OCTAVE >> 1));
-                    const gain = (bestErr === 0 ? OCTAVE : OCTAVE >> 1) + spatialLockedBonus;
+                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
+                    const gain = (bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2;
                     const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
+                    this.brConsolidation[cur] = nextCons;
+                    if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
+                        this.brFlags[cur] |= FLAG_PERMANENT;
+                        this.brConsolidation[cur] = CONSOLIDATION_THRESHOLD;
+                        this.permanentBranches++;
+                    }
+                } else if (bestRatio <= 3 * OCTAVE) {
+                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
+                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1));
                     this.brConsolidation[cur] = nextCons;
                     if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
                         this.brFlags[cur] |= FLAG_PERMANENT;
                         this.permanentBranches++;
                     }
                 } else if (!isPerm) {
-                    this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 2);
-                    if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
+                    this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 1);
+                    if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+                        this.brConsolidation[cur]--;
+                    }
                 }
             } else {
                 this.brFlags[cur] &= ~FLAG_WINNER;
@@ -2942,17 +2953,20 @@ class WaveSoANetwork {
                 } else {
                     const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
                     if (deltaRatio > 0) {
-                        const decay = Math.max(2, Math.min(OCTAVE * 2, Math.ceil(deltaRatio / 4)));
+                        const decay = deltaRatio > OCTAVE * 2 ? 2 : 1;
                         this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
-                        if (this.brConsolidation[cur] > 0) this.brConsolidation[cur]--;
+                        if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+                            this.brConsolidation[cur]--;
+                        }
                     }
-                    if (this.brTrust[cur] <= this.pruneThreshold) {
+                    const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
+                    if (!isFrozen && this.brTrust[cur] <= this.pruneThreshold && (this.tick + cur & OCTAVE - 1) === 0) {
                         let nextG;
                         if (this.rng() >= 1 / OCTAVE) {
                             const edit = synthesizeDirectedOperator(this.brOutLo[bestId], this.brOutHi[bestId], this.brOutLen[bestId], this.termPredLo[tId], this.termPredHi[tId], this.termPredLen[tId], bestExcess, bestDeficit);
                             nextG = applyDirectedEditToGenome(this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], edit);
                         } else {
-                            nextG = this.randomChiralGenome(2 + (this.rng() * 4 | 0));
+                            nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
                         }
                         this.brGenomeLo[cur] = nextG.lo;
                         this.brGenomeHi[cur] = nextG.hi;
@@ -4734,7 +4748,7 @@ class WaveHybridRenderer {
         }
         ctx.restore();
         if (opts.showGlyphs) {
-            const maxGlyphBranches = opts.zoom >= 1.6 ? 90 : 28;
+            const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
             let shown = 0;
             if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount) {
                 this.drawBranchWithGlyphs(ctx, W, H, net, opts.selectedBranchId, opts, true);
@@ -4746,13 +4760,13 @@ class WaveHybridRenderer {
                 const bId = net.activeBranchIds[i];
                 if (bId === opts.selectedBranchId) continue;
                 if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
-                if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.8) continue;
+                if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
                 const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
                 const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
                 if (p0.x < -20 && p1.x < -20 || p0.x > W + 20 && p1.x > W + 20 || p0.y < -20 && p1.y < -20 || p0.y > H + 20 && p1.y > H + 20) {
                     continue;
                 }
-                if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 16) continue;
+                if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 10) continue;
                 this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, false);
                 shown++;
             }
@@ -5008,10 +5022,10 @@ class WaveHybridRenderer {
         const nx = -ty;
         const ny = tx;
         const ops = unpackGenome(net.brGenomeLo[bId], net.brGenomeHi[bId], net.brGenomeLen[bId]);
-        const maxOps = Math.min(ops.length, 5);
+        const maxOps = Math.min(ops.length, 16);
         const glyphColor = selected ? '#FF0000' : '#000000';
         for(let i = 0; i < maxOps; i++){
-            const t = (i + 1) / (maxOps + 1);
+            const t = 0.06 + (i + 0.5) / Math.max(1, maxOps) * 0.88;
             const px = p0.x + dx * t;
             const py = p0.y + dy * t;
             const op = ops[i];
@@ -5028,43 +5042,43 @@ class WaveHybridRenderer {
         const sx = nx * side;
         const sy = ny * side;
         if (op === OP_APP) {
-            const gx = px + sx * 5.8;
-            const gy = py + sy * 5.8;
+            const gx = px + sx * 3.2;
+            const gy = py + sy * 3.2;
             ctx.beginPath();
-            ctx.arc(gx, gy, 2.3, 0, Math.PI * 2);
+            ctx.arc(gx, gy, 1.75, 0, Math.PI * 2);
             ctx.fillStyle = '#FFFFFF';
             ctx.fill();
             ctx.beginPath();
-            ctx.arc(gx, gy, 1.7, 0, Math.PI * 2);
+            ctx.arc(gx, gy, 1.25, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
         } else if (op === OP_DUP) {
-            const ox = px + sx * 5.8;
-            const oy = py + sy * 5.8;
+            const ox = px + sx * 3.3;
+            const oy = py + sy * 3.3;
             ctx.beginPath();
             ctx.moveTo(px, py);
             ctx.lineTo(ox, oy);
-            ctx.moveTo(ox - tx * 3.4, oy - ty * 3.4);
-            ctx.lineTo(ox + tx * 3.4, oy + ty * 3.4);
+            ctx.moveTo(ox - tx * 1.9, oy - ty * 1.9);
+            ctx.lineTo(ox + tx * 1.9, oy + ty * 1.9);
             ctx.strokeStyle = color;
-            ctx.lineWidth = 1.4;
+            ctx.lineWidth = 1.15;
             ctx.stroke();
         } else if (op === OP_NEW) {
             ctx.beginPath();
             ctx.moveTo(px, py);
-            ctx.lineTo(px + sx * 5.8, py + sy * 5.8);
+            ctx.lineTo(px + sx * 3.5, py + sy * 3.5);
             ctx.strokeStyle = color;
-            ctx.lineWidth = 1.6;
+            ctx.lineWidth = 1.25;
             ctx.stroke();
         } else if (op === OP_ROT) {
-            const gx = px + sx * 6.0;
-            const gy = py + sy * 6.0;
+            const gx = px + sx * 3.4;
+            const gy = py + sy * 3.4;
             ctx.beginPath();
-            ctx.arc(gx, gy, 2.4, 0, Math.PI * 2);
+            ctx.arc(gx, gy, 1.65, 0, Math.PI * 2);
             ctx.fillStyle = '#FFFFFF';
             ctx.fill();
             ctx.strokeStyle = color;
-            ctx.lineWidth = 1.3;
+            ctx.lineWidth = 1.1;
             ctx.stroke();
         }
     }
@@ -6073,47 +6087,49 @@ function mountWaveCpuV2(root) {
                 togglePermBtn.className = isPerm ? 'retro-btn is-black' : 'retro-btn';
             }
             const cx = 75;
-            const topY = 22;
-            const termY = 186;
-            const stepY = ops.length > 0 ? Math.min(24, Math.floor((termY - 28 - topY) / ops.length)) : 24;
+            const topY = 18;
+            const termY = 192;
+            const shownOps = ops.slice(0, 16);
+            const availH = termY - 18 - topY;
+            const stepY = shownOps.length > 0 ? Math.min(10.5, availH / shownOps.length) : 10.5;
             let inner = `
-        <text x="${cx}" y="15" text-anchor="middle" font-size="11" font-family="monospace" font-weight="800" fill="#000">SEED A</text>
-        <line x1="${cx}" y1="${topY}" x2="${cx}" y2="${termY - 12}" stroke="${isPerm ? '#00B800' : '#000'}" stroke-width="${isPerm ? '3' : '2.2'}" />
+        <text x="${cx}" y="13" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">SEED A (${shownOps.length} OPS)</text>
+        <line x1="${cx}" y1="${topY}" x2="${cx}" y2="${termY - 11}" stroke="${isPerm ? '#00B800' : '#000'}" stroke-width="${isPerm ? '2.8' : '2'}" />
       `;
-            ops.slice(0, 6).forEach((op, idx)=>{
-                const y = topY + 18 + idx * stepY;
+            shownOps.forEach((op, idx)=>{
+                const y = topY + 6 + idx * stepY;
                 const drawSide = (side)=>{
                     if (op.op === OP_APP) {
-                        return `<circle cx="${cx + side * 14}" cy="${y}" r="3.4" fill="#000" />`;
+                        return `<circle cx="${cx + side * 8.5}" cy="${y}" r="2.2" fill="#000" />`;
                     }
                     if (op.op === OP_DUP) {
-                        const px = cx + side * 14;
-                        return `<line x1="${cx}" y1="${y}" x2="${px}" y2="${y}" stroke="#000" stroke-width="1.8" />
-                    <line x1="${px}" y1="${y - 6}" x2="${px}" y2="${y + 6}" stroke="#000" stroke-width="2" />`;
+                        const px = cx + side * 8.5;
+                        return `<line x1="${cx}" y1="${y}" x2="${px}" y2="${y}" stroke="#000" stroke-width="1.4" />
+                    <line x1="${px}" y1="${y - 3.4}" x2="${px}" y2="${y + 3.4}" stroke="#000" stroke-width="1.6" />`;
                     }
                     if (op.op === OP_NEW) {
-                        return `<line x1="${cx}" y1="${y}" x2="${cx + side * 12}" y2="${y}" stroke="#000" stroke-width="2" />`;
+                        return `<line x1="${cx}" y1="${y}" x2="${cx + side * 8.5}" y2="${y}" stroke="#000" stroke-width="1.6" />`;
                     }
-                    return `<circle cx="${cx + side * 14}" cy="${y}" r="3.6" fill="#fff" stroke="#000" stroke-width="1.8" />`;
+                    return `<circle cx="${cx + side * 8.5}" cy="${y}" r="2.4" fill="#fff" stroke="#000" stroke-width="1.4" />`;
                 };
                 let g = '';
                 if (op.dir === DIR_L || op.dir === DIR_B) g += drawSide(-1);
                 if (op.dir === DIR_R || op.dir === DIR_B) g += drawSide(1);
                 inner += `
           <g class="micro-op" data-idx="${idx}" style="cursor:${isPerm ? 'not-allowed' : 'pointer'};">
-            <rect x="${cx - 34}" y="${y - 10}" width="68" height="20" fill="transparent" />
+            <rect x="${cx - 28}" y="${y - 4.5}" width="56" height="9" fill="transparent" />
             ${g}
-            <text x="${cx + 42}" y="${y + 4}" font-size="10" font-family="monospace" font-weight="800" fill="${isPerm ? '#00B800' : '#0000FF'}">${OP_NAMES[op.op]}</text>
+            <text x="${cx + 22}" y="${y + 3}" font-size="8" font-family="monospace" font-weight="800" fill="${isPerm ? '#00B800' : '#0000FF'}">${OP_NAMES[op.op]}</text>
           </g>
         `;
             });
             const dirSym = dst ? dst.dir > 0 ? '↑' : dst.dir < 0 ? '↓' : '●' : '●';
             const ringCol = isPerm || b.flags & FLAG_WINNER || b.flags & FLAG_FROZEN ? '#00B800' : '#0000FF';
             inner += `
-        <circle cx="${cx + 2}" cy="${termY + 2}" r="11" fill="#000" />
-        <circle cx="${cx}" cy="${termY}" r="11" fill="#fff" stroke="${ringCol}" stroke-width="2.4" />
-        <text x="${cx}" y="${termY + 4}" text-anchor="middle" font-size="11" font-family="monospace" font-weight="800" fill="${ringCol}">${dirSym}</text>
-        <text x="${cx}" y="${termY + 24}" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="#000">${isPerm ? 'PERMANENT' : 'INHIBIT'} · z=${b.z}</text>
+        <circle cx="${cx + 2}" cy="${termY + 2}" r="10" fill="#000" />
+        <circle cx="${cx}" cy="${termY}" r="10" fill="#fff" stroke="${ringCol}" stroke-width="2.2" />
+        <text x="${cx}" y="${termY + 3.5}" text-anchor="middle" font-size="10" font-family="monospace" font-weight="800" fill="${ringCol}">${dirSym}</text>
+        <text x="${cx}" y="${termY + 21}" text-anchor="middle" font-size="9.5" font-family="monospace" font-weight="800" fill="#000">${isPerm ? 'PERMANENT' : 'INHIBIT'} · z=${b.z}</text>
       `;
             svg.innerHTML = inner;
             svg.querySelectorAll('.micro-op').forEach((el)=>{
@@ -6136,7 +6152,7 @@ function mountWaveCpuV2(root) {
             const rhoPct = Math.round(b.surpriseRatio * 100);
             readout.innerHTML = `
         <div class="trace-row"><strong>BR #${b.id} (z=${b.z})</strong>${status}</div>
-        <div class="trace-row"><span>HEX (${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
+        <div class="trace-row"><span>HEX (${b.genomeLen} ops · ${b.genomeLen * 4}b)</span><strong>${hex}</strong></div>
         <div class="trace-row"><span>WORD</span><strong>${b.outWord}</strong></div>
         <div class="trace-row"><span>PRED</span><strong>${dst?.presetPredWord ?? 'A'}</strong></div>
         <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
@@ -6146,8 +6162,8 @@ function mountWaveCpuV2(root) {
           <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
         </div>
         <div class="consol-track"><div class="consol-fill" style="width:${isPerm ? 100 : consolPct}%;background:${isPerm ? '#000000' : '#00B800'};"></div></div>
-        <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;">
-          ${trace.slice(0, 6).map((st, idx)=>`<div class="trace-row"><span>${idx + 1}. ${OP_NAMES[st.op.op]}(${DIR_NAMES[st.op.dir]})</span><strong>${st.result}</strong></div>`).join('')}
+        <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;max-height:142px;overflow-y:auto;">
+          ${trace.slice(0, 16).map((st, idx)=>`<div class="trace-row"><span>${idx + 1}. ${OP_NAMES[st.op.op]}(${DIR_NAMES[st.op.dir]})</span><strong>${st.result}</strong></div>`).join('')}
         </div>
       `;
             return;

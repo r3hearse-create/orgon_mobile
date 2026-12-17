@@ -624,7 +624,7 @@ export class WaveHybridRenderer {
 
     // 2. Zoom-LOD Chiral Operator Glyphs on Selected Branch + Visible High-Priority Branches
     if (opts.showGlyphs) {
-      const maxGlyphBranches = opts.zoom >= 1.6 ? 90 : 28;
+      const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
       let shown = 0;
 
       // Always draw glyphs for selected branch first
@@ -639,7 +639,7 @@ export class WaveHybridRenderer {
         const bId = net.activeBranchIds[i];
         if (bId === opts.selectedBranchId) continue;
         if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
-        if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.8) continue;
+        if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
 
         const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
         const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
@@ -651,7 +651,7 @@ export class WaveHybridRenderer {
         ) {
           continue;
         }
-        if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 16) continue;
+        if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 10) continue;
 
         this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, false);
         shown++;
@@ -991,11 +991,12 @@ export class WaveHybridRenderer {
       net.brGenomeHi[bId],
       net.brGenomeLen[bId],
     );
-    const maxOps = Math.min(ops.length, 5);
+    const maxOps = Math.min(ops.length, 16);
     const glyphColor = selected ? '#FF0000' : '#000000';
 
+    // Tightly pack all operators closely together along the vector backbone (0.06..0.94 span)
     for (let i = 0; i < maxOps; i++) {
-      const t = (i + 1) / (maxOps + 1);
+      const t = 0.06 + ((i + 0.5) / Math.max(1, maxOps)) * 0.88;
       const px = p0.x + dx * t;
       const py = p0.y + dy * t;
       const op = ops[i];
@@ -1026,43 +1027,43 @@ export class WaveHybridRenderer {
     const sy = ny * side;
 
     if (op === OP_APP) {
-      const gx = px + sx * 5.8;
-      const gy = py + sy * 5.8;
+      const gx = px + sx * 3.2;
+      const gy = py + sy * 3.2;
       ctx.beginPath();
-      ctx.arc(gx, gy, 2.3, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 1.75, 0, Math.PI * 2);
       ctx.fillStyle = '#FFFFFF';
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(gx, gy, 1.7, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 1.25, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
     } else if (op === OP_DUP) {
-      const ox = px + sx * 5.8;
-      const oy = py + sy * 5.8;
+      const ox = px + sx * 3.3;
+      const oy = py + sy * 3.3;
       ctx.beginPath();
       ctx.moveTo(px, py);
       ctx.lineTo(ox, oy);
-      ctx.moveTo(ox - tx * 3.4, oy - ty * 3.4);
-      ctx.lineTo(ox + tx * 3.4, oy + ty * 3.4);
+      ctx.moveTo(ox - tx * 1.9, oy - ty * 1.9);
+      ctx.lineTo(ox + tx * 1.9, oy + ty * 1.9);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.15;
       ctx.stroke();
     } else if (op === OP_NEW) {
       ctx.beginPath();
       ctx.moveTo(px, py);
-      ctx.lineTo(px + sx * 5.8, py + sy * 5.8);
+      ctx.lineTo(px + sx * 3.5, py + sy * 3.5);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
     } else if (op === OP_ROT) {
-      const gx = px + sx * 6.0;
-      const gy = py + sy * 6.0;
+      const gx = px + sx * 3.4;
+      const gy = py + sy * 3.4;
       ctx.beginPath();
-      ctx.arc(gx, gy, 2.4, 0, Math.PI * 2);
+      ctx.arc(gx, gy, 1.65, 0, Math.PI * 2);
       ctx.fillStyle = '#FFFFFF';
       ctx.fill();
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
     }
   }

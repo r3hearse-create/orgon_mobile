@@ -635,21 +635,21 @@ export function synthesizeDirectedOperator(
 }
 
 /**
- * Apply a DirectedEdit cleanly to a 64-bit packed 4-bit chiral genome (up to 12 ops).
+ * Apply a DirectedEdit cleanly to a 64-bit packed 4-bit chiral genome (up to 16 ops = 2 octaves).
  */
 export function applyDirectedEditToGenome(
   lo: number,
   hi: number,
   len: number,
   edit: DirectedEdit,
-  maxOps = 12,
+  maxOps = 16,
 ): PackedGenome {
   let nLo = lo >>> 0;
   let nHi = hi >>> 0;
   let nLen = Math.max(1, Math.min(maxOps, len));
 
   if (edit.action === 'trim') {
-    if (nLen > 1) {
+    if (nLen > 4) {
       nLen--;
       if (nLen < 8) nLo = (nLo & ~(0xf << (nLen * 4))) >>> 0;
       else nHi = (nHi & ~(0xf << ((nLen - 8) * 4))) >>> 0;
