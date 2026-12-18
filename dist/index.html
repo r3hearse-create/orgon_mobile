@@ -2600,6 +2600,7 @@ const FLAG_ACTIVE = 2;
 const FLAG_WINNER = 4;
 const FLAG_FROZEN = 8;
 const FLAG_PERMANENT = 16;
+const FLAG_LOCKED = 32;
 const OCTAVE = 8;
 const OCTAVE_SQ = 64;
 const RING_RADIUS = 1 / OCTAVE;
@@ -2775,6 +2776,14 @@ class WaveSoANetwork {
     pruneCursor = 0;
     slowLayerSig = 0;
     lastChunkError = null;
+    chunkMaturation = new Uint8Array(64);
+    chunkLockLo = 0;
+    chunkLockHi = 0;
+    tickLockedLines = 0;
+    tickNewlyLockedLines = 0;
+    tickMaturedLines = 0;
+    lastLockedChunks = 0;
+    lastMaturationSignal = 0;
     depthTermCounts = new Uint32Array(LAYER_COUNT);
     depthSurpriseSum = new Float32Array(LAYER_COUNT);
     depthSurpriseN = new Uint32Array(LAYER_COUNT);
@@ -3165,6 +3174,17 @@ class WaveSoANetwork {
         const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
         return chunks[cy * 8 + cx];
     }
+    isChunkLockedAt(x, y) {
+        const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+        const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+        const idx = cy * 8 + cx;
+        return idx < 32 ? (this.chunkLockLo >>> idx & 1) !== 0 : (this.chunkLockHi >>> idx - 32 & 1) !== 0;
+    }
+    getChunkMaturationAt(x, y) {
+        const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+        const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+        return this.chunkMaturation[cy * 8 + cx];
+    }
     sproutOutwardBranch(parentId, worldBuf, worldLen) {
         if (this.freeBranchCount === 0 && this.branchCount >= this.maxNodes) return -1;
         const px = this.termX[parentId];
@@ -3297,6 +3317,36 @@ class WaveSoANetwork {
         if (spatialChunkError !== undefined) {
             this.lastChunkError = spatialChunkError;
         }
+        this.tickLockedLines = 0;
+        this.tickNewlyLockedLines = 0;
+        this.tickMaturedLines = 0;
+        let lockedChunks = 0;
+        let newlyLockedChunks = 0;
+        const chunks = this.lastChunkError;
+        const hasChunks = chunks !== null && chunks.length >= 64;
+        if (hasChunks) {
+            let nextLo = 0;
+            let nextHi = 0;
+            for(let c = 0; c < 64; c++){
+                const isLocked = chunks[c] <= 1 / OCTAVE;
+                const wasLocked = c < 32 ? (this.chunkLockLo >>> c & 1) !== 0 : (this.chunkLockHi >>> c - 32 & 1) !== 0;
+                if (isLocked) {
+                    lockedChunks++;
+                    if (c < 32) nextLo = (nextLo | 1 << c) >>> 0;
+                    else nextHi = (nextHi | 1 << c - 32) >>> 0;
+                    if (!wasLocked) newlyLockedChunks++;
+                    if (this.chunkMaturation[c] < OCTAVE) this.chunkMaturation[c]++;
+                } else if (this.chunkMaturation[c] > 0) {
+                    this.chunkMaturation[c]--;
+                }
+            }
+            this.chunkLockLo = nextLo;
+            this.chunkLockHi = nextHi;
+        } else {
+            this.chunkLockLo = 0;
+            this.chunkLockHi = 0;
+        }
+        this.lastLockedChunks = lockedChunks;
         const wLen = packWordGroupToBuf(worldString, _worldBuf, 0, MAX_PACKED_SYMS);
         evaluateWordBuf(_worldBuf, 0, wLen, 0, 0, 0, MAX_PACKED_SYMS, _evalBuf, 0, _evalMeta);
         const worldMask = _evalMeta.mask;
@@ -3506,17 +3556,39 @@ class WaveSoANetwork {
             }
             this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
         }
-        const effectiveCredit = externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
+        this.activeBranchCount = activeCount;
+        this.frozenBranches = frozenCount;
+        const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
+        this.lastAvgSurprise = curAvg;
+        const clamp01 = (v)=>v < 0 ? 0 : v > 1 ? 1 : v;
+        const prevAvg = this.prevAvgSurprise;
+        const progress = Math.max(0, prevAvg - curAvg);
+        const surge = Math.max(0, curAvg - prevAvg);
+        this.prevAvgSurprise = curAvg;
+        const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
+        const lineLockRatio = activeCount > 0 ? this.tickLockedLines / activeCount : 0;
+        const lineNewLockPulse = activeCount > 0 ? Math.min(1, (this.tickNewlyLockedLines + this.tickMaturedLines) / Math.max(1, Math.min(activeCount, OCTAVE))) : 0;
+        const chunkLockRatio = hasChunks ? lockedChunks / OCTAVE_SQ : 0;
+        const chunkNewLockPulse = hasChunks ? Math.min(1, newlyLockedChunks / OCTAVE) : 0;
+        const cascadeLock = this.lastCascadeSurprise <= 1 / OCTAVE ? 1 - this.lastCascadeSurprise * OCTAVE : 0;
+        const lockPulse = clamp01(Math.max(fracDrop, lineNewLockPulse, chunkNewLockPulse));
+        const lockMaturation = clamp01(Math.max(lineLockRatio, chunkLockRatio, cascadeLock * 0.5));
+        this.lastMaturationSignal = clamp01(Math.max(lockPulse, lockMaturation));
+        const effectiveCredit = externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit !== 0 ? motorResonanceCredit : lockPulse >= 1 / OCTAVE || lockMaturation >= 0.25 ? 1 : 0;
         if (effectiveCredit !== 0) {
             for(let i = 0; i < activeCount; i++){
                 const bId = this.activeBranchIds[i];
                 if ((this.brFlags[bId] & FLAG_ALIVE) === 0) continue;
                 const elig = this.brEligibility[bId];
-                if (elig === 0) continue;
+                const isLineLocked = (this.brFlags[bId] & FLAG_LOCKED) !== 0;
+                const dstId = this.brDst[bId];
+                const inLockedChunk = hasChunks && this.isChunkLockedAt(this.termX[dstId], this.termY[dstId]);
+                if (elig === 0 && !(effectiveCredit > 0 && (isLineLocked || inLockedChunk))) continue;
                 const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
                 const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
                 if (effectiveCredit > 0) {
-                    const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+                    if (!isLineLocked && !inLockedChunk && motorResonanceCredit <= 0 && externalDopamine <= 0.2) continue;
+                    const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) + (isLineLocked && inLockedChunk ? 1 : 0);
                     const nextVit = Math.min(255, Math.min(localOct * 2, this.brVitality[bId] + bonus));
                     this.brVitality[bId] = nextVit;
                     this.brTrust[bId] = Math.min(TRUST_MAX, Math.round(nextVit / Math.max(1, localOct * 2) * TRUST_MAX));
@@ -3526,6 +3598,7 @@ class WaveSoANetwork {
                         this.brFlags[bId] |= FLAG_PERMANENT;
                         this.brConsolidation[bId] = localOct;
                         this.permanentBranches++;
+                        this.tickMaturedLines++;
                     }
                 } else if (!isPerm) {
                     if (this.brVitality[bId] > 1) this.brVitality[bId]--;
@@ -3542,18 +3615,11 @@ class WaveSoANetwork {
         this.waveNext = tmp;
         this.waveCurCount = this.waveNextCount;
         this.waveNextCount = 0;
-        this.activeBranchCount = activeCount;
-        this.frozenBranches = frozenCount;
-        const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
-        this.lastAvgSurprise = curAvg;
         this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
-        const prevAvg = this.prevAvgSurprise;
-        const progress = Math.max(0, prevAvg - curAvg);
-        const surge = Math.max(0, curAvg - prevAvg);
-        this.prevAvgSurprise = curAvg;
-        const clamp01 = (v)=>v < 0 ? 0 : v > 1 ? 1 : v;
-        const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
-        const rawDopa = clamp01(fracDrop + (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) + externalDopamine);
+        const postMatPulse = activeCount > 0 ? Math.min(1, (this.tickNewlyLockedLines + this.tickMaturedLines) / Math.max(1, Math.min(activeCount, OCTAVE))) : 0;
+        const totalLockPulse = clamp01(Math.max(lockPulse, postMatPulse));
+        this.lastMaturationSignal = clamp01(Math.max(totalLockPulse, lockMaturation));
+        const rawDopa = clamp01(Math.max(totalLockPulse, lockMaturation * 0.75) + (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) + externalDopamine);
         this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.5 + rawDopa * 0.5);
         const fracSurge = 1 - prevAvg > 1e-6 ? surge / (1 - prevAvg) : 0;
         const rawAdren = clamp01(Math.max(fracSurge, this.chron.beatRate, polarityFlip ? 1 : 0, externalCortisol));
@@ -3666,10 +3732,21 @@ class WaveSoANetwork {
         this.brSurpriseBits[bId] = rel.diffBits;
         this.brSurpriseRatio[bId] = ratioFixed;
         this.brFlags[bId] |= FLAG_ACTIVE;
+        const wasLocked = (this.brFlags[bId] & FLAG_LOCKED) !== 0;
+        const isLocked = ratioFixed <= OCTAVE;
+        if (isLocked) {
+            this.brFlags[bId] |= FLAG_LOCKED;
+            this.tickLockedLines++;
+            if (!wasLocked) {
+                this.tickNewlyLockedLines++;
+            }
+        } else {
+            this.brFlags[bId] &= ~FLAG_LOCKED;
+        }
         if (blendedRatio === 0) {
             this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
             this.brFlags[bId] |= FLAG_FROZEN;
-        } else if (ratioFixed <= OCTAVE) {
+        } else if (isLocked) {
             this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + (OCTAVE >> 1));
             this.brFlags[bId] &= ~FLAG_FROZEN;
         } else {
@@ -3766,7 +3843,9 @@ class WaveSoANetwork {
         this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
         this.termSurpriseBits[tId] = bestErr;
         const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
-        const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+        const chunkMat = this.getChunkMaturationAt(this.termX[tId], this.termY[tId]);
+        const spatialLockedBonus = spatialErr <= 1 / OCTAVE || chunkMat >= OCTAVE >> 1 ? 1 : 0;
+        const dopaMatBonus = this.chemicals.dopamine >= 0.5 ? 1 : 0;
         const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestRatio > 3 * OCTAVE && (this.tick & OCTAVE - 1) === 0) {
             const bLen = this.brOutLen[bestId];
@@ -3792,7 +3871,7 @@ class WaveSoANetwork {
                 this.brEligibility[cur] = OCTAVE;
                 const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
                 if (bestRatio <= harmonicCut) {
-                    const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus;
+                    const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
                     const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
                     this.brVitality[cur] = nextVit;
                     const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
@@ -3801,6 +3880,7 @@ class WaveSoANetwork {
                         this.brFlags[cur] |= FLAG_PERMANENT;
                         this.brConsolidation[cur] = localOct;
                         this.permanentBranches++;
+                        this.tickMaturedLines++;
                     }
                 } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
                     this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
@@ -3810,6 +3890,7 @@ class WaveSoANetwork {
                         this.brFlags[cur] |= FLAG_PERMANENT;
                         this.brConsolidation[cur] = localOct;
                         this.permanentBranches++;
+                        this.tickMaturedLines++;
                     }
                 } else if (!isPerm) {
                     if (this.brVitality[cur] > 0) this.brVitality[cur]--;
@@ -4229,6 +4310,9 @@ class WaveSoANetwork {
             convergentHubs: this.convergentHubs,
             frozenBranches: this.frozenBranches,
             permanentBranches: this.permanentBranches,
+            lockedLines: this.tickLockedLines,
+            lockedChunks: this.lastLockedChunks,
+            maturationSignal: this.lastMaturationSignal,
             prunedCount: this.prunedCount,
             structuralPrunedCount: this.structuralPrunedCount,
             crystallizedCount: this.crystallizedCount,
@@ -5028,10 +5112,11 @@ class OrgonSpiderAgent {
                 this.env.startTrial('cue');
             }
         } else if (this.mode === 'cue' && this.epSteps >= 18) {
-            const stallSpan = Math.min(2, this.epTrace.length);
+            const stallSpan = Math.min(6, this.epTrace.length);
             for(let k = 0; k < stallSpan; k++){
                 const st = this.epTrace[this.epTrace.length - 1 - k];
-                this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, 0, 0.55, nextObs.inMask, '', this.stepCount);
+                if (st.pageId === 1) continue;
+                this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, 0, 0.85, nextObs.inMask, '', this.stepCount);
             }
             this.lastCortisol = 0.65;
             this.episodeCount++;
@@ -7854,6 +7939,7 @@ function mountWaveCpuV2(root) {
                 <span>CASCADE: <b id="errCascadeVal">--</b></span>
                 <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
+                <span>LOCK: <b id="errLockMat" style="color:#00B800;">0 br · 0/64c</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
             </div>
@@ -8549,6 +8635,10 @@ function mountWaveCpuV2(root) {
                 root.querySelector('#errDopa').textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
                 root.querySelector('#errAdren').textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
                 root.querySelector('#errCort').textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
+                const errLockEl = root.querySelector('#errLockMat');
+                if (errLockEl) {
+                    errLockEl.textContent = `${fmtNum(lastStats.lockedLines)} br · ${lastStats.lockedChunks}/64c`;
+                }
                 root.querySelector('#errEngrams').textContent = `${lastStats.memory.engramCount}`;
             }
             const chart = root.querySelector('#depthChart');

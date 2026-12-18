@@ -36,6 +36,7 @@ export const FLAG_ACTIVE = 2;
 export const FLAG_WINNER = 4;
 export const FLAG_FROZEN = 8;
 export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators locked against mutation/pruning!
+export const FLAG_LOCKED = 32; // Principle III/IV: vector line currently locked on at zero or near-zero error (rho_s <= 1/8)!
 
 // Principle I: Dimensionless Base-8 Octave Constants (zero arbitrary variable units!)
 export const OCTAVE = 8;
@@ -66,9 +67,9 @@ export const DEFAULT_SNAP_RATIO = 3 / OCTAVE; // legacy export
 export const DEFAULT_SNAP_RADIUS = portArcSpacing(16); // exact 1-port arc spacing on 16-port ring
 
 export interface NeuromodulatorState {
-  dopamine: number; // 0..1: fractional surprise drop (Δρ_s / ρ_s) + reward
+  dopamine: number; // 0..1: fractional error drop + vector-line & chunk-wise lock-on maturation signal + reward
   adrenaline: number; // 0..1: fractional surprise surge + Chron beatRate
-  cortisol: number; // 0..1: 8-bit shift register of non-improving ticks (stalledBits / 8)
+  cortisol: number; // 0..1: severity-weighted 8-bit stall register ((stalledBits / 8) * curAvg)
   calm: number; // 0..1: Chron.lockRatio * (1 - avgSurprise)
 }
 
@@ -167,6 +168,9 @@ export interface NetworkStats {
   convergentHubs: number;
   frozenBranches: number;
   permanentBranches: number;
+  lockedLines: number; // active vector lines currently locked on at zero/near-zero error (rho_s <= 1/8)
+  lockedChunks: number; // 8x8 Bit-Board spatial chunks locked on at zero/near-zero error (0..64)
+  maturationSignal: number; // 0..1 combined vector-line & chunk-wise lock-on maturation pulse
   prunedCount: number;
   structuralPrunedCount: number;
   crystallizedCount: number;
@@ -416,6 +420,14 @@ export class WaveSoANetwork {
   private pruneCursor = 0;
   private slowLayerSig = 0;
   private lastChunkError: Float32Array | null = null;
+  readonly chunkMaturation = new Uint8Array(64); // 0..8 octave maturation depth per 8x8 Bit-Board chunk
+  private chunkLockLo = 0; // bitmask of locked spatial chunks 0..31 (chunkError <= 1/8)
+  private chunkLockHi = 0; // bitmask of locked spatial chunks 32..63 (chunkError <= 1/8)
+  private tickLockedLines = 0;
+  private tickNewlyLockedLines = 0;
+  private tickMaturedLines = 0;
+  private lastLockedChunks = 0;
+  private lastMaturationSignal = 0;
   private depthTermCounts = new Uint32Array(LAYER_COUNT);
   private depthSurpriseSum = new Float32Array(LAYER_COUNT);
   private depthSurpriseN = new Uint32Array(LAYER_COUNT);
@@ -958,6 +970,21 @@ export class WaveSoANetwork {
     return chunks[cy * 8 + cx];
   }
 
+  private isChunkLockedAt(x: number, y: number): boolean {
+    const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+    const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+    const idx = cy * 8 + cx;
+    return idx < 32
+      ? ((this.chunkLockLo >>> idx) & 1) !== 0
+      : ((this.chunkLockHi >>> (idx - 32)) & 1) !== 0;
+  }
+
+  private getChunkMaturationAt(x: number, y: number): number {
+    const cx = Math.max(0, Math.min(7, Math.floor(x * 8)));
+    const cy = Math.max(0, Math.min(7, Math.floor(y * 8)));
+    return this.chunkMaturation[cy * 8 + cx];
+  }
+
   private sproutOutwardBranch(
     parentId: number,
     worldBuf: Uint8Array,
@@ -1160,6 +1187,42 @@ export class WaveSoANetwork {
     if (spatialChunkError !== undefined) {
       this.lastChunkError = spatialChunkError;
     }
+    this.tickLockedLines = 0;
+    this.tickNewlyLockedLines = 0;
+    this.tickMaturedLines = 0;
+
+    // Chunk-wise lock-on detection across the 8x8 Bit-Board (64 spatial chunks):
+    // Any chunk whose error drops to zero or near-zero (<= 1/8) locks on and matures!
+    let lockedChunks = 0;
+    let newlyLockedChunks = 0;
+    const chunks = this.lastChunkError;
+    const hasChunks = chunks !== null && chunks.length >= 64;
+    if (hasChunks) {
+      let nextLo = 0;
+      let nextHi = 0;
+      for (let c = 0; c < 64; c++) {
+        const isLocked = chunks[c] <= 1 / OCTAVE;
+        const wasLocked =
+          c < 32
+            ? ((this.chunkLockLo >>> c) & 1) !== 0
+            : ((this.chunkLockHi >>> (c - 32)) & 1) !== 0;
+        if (isLocked) {
+          lockedChunks++;
+          if (c < 32) nextLo = (nextLo | (1 << c)) >>> 0;
+          else nextHi = (nextHi | (1 << (c - 32))) >>> 0;
+          if (!wasLocked) newlyLockedChunks++;
+          if (this.chunkMaturation[c] < OCTAVE) this.chunkMaturation[c]++;
+        } else if (this.chunkMaturation[c] > 0) {
+          this.chunkMaturation[c]--;
+        }
+      }
+      this.chunkLockLo = nextLo;
+      this.chunkLockHi = nextHi;
+    } else {
+      this.chunkLockLo = 0;
+      this.chunkLockHi = 0;
+    }
+    this.lastLockedChunks = lockedChunks;
 
     const wLen = packWordGroupToBuf(worldString, _worldBuf, 0, MAX_PACKED_SYMS);
     evaluateWordBuf(_worldBuf, 0, wLen, 0, 0, 0, MAX_PACKED_SYMS, _evalBuf, 0, _evalMeta);
@@ -1428,19 +1491,63 @@ export class WaveSoANetwork {
       this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
     }
 
-    // 6. Principle IV: Broadcast Multi-Hop Eligibility Credit + Incremental Starved-Twig Structural Sweep!
+    // 6. Principle III & IV: Compute Vector-Line & Chunk-Wise Lock-On Maturation Signal + Broadcast Credit!
+    this.activeBranchCount = activeCount;
+    this.frozenBranches = frozenCount;
+    const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
+    this.lastAvgSurprise = curAvg;
+
+    const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+    const prevAvg = this.prevAvgSurprise;
+    const progress = Math.max(0, prevAvg - curAvg);
+    const surge = Math.max(0, curAvg - prevAvg);
+    this.prevAvgSurprise = curAvg;
+
+    // Vector-line lock-on (per-branch rho_s <= 1/8) + 8x8 Chunk-wise lock-on (chunkError <= 1/8) + ±64 Cascade lock-on
+    const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
+    const lineLockRatio = activeCount > 0 ? this.tickLockedLines / activeCount : 0;
+    const lineNewLockPulse =
+      activeCount > 0
+        ? Math.min(1, (this.tickNewlyLockedLines + this.tickMaturedLines) / Math.max(1, Math.min(activeCount, OCTAVE)))
+        : 0;
+    const chunkLockRatio = hasChunks ? lockedChunks / OCTAVE_SQ : 0;
+    const chunkNewLockPulse = hasChunks ? Math.min(1, newlyLockedChunks / OCTAVE) : 0;
+    const cascadeLock = this.lastCascadeSurprise <= 1 / OCTAVE ? 1 - this.lastCascadeSurprise * OCTAVE : 0;
+
+    // Unified Dopamine / Maturation Signal:
+    // - Phasic surge when error drops OR vector lines / spatial chunks newly lock on!
+    // - Sustained maturation tone proportional to locked vector lines, locked chunks, and cascade lock!
+    const lockPulse = clamp01(Math.max(fracDrop, lineNewLockPulse, chunkNewLockPulse));
+    const lockMaturation = clamp01(Math.max(lineLockRatio, chunkLockRatio, cascadeLock * 0.5));
+    this.lastMaturationSignal = clamp01(Math.max(lockPulse, lockMaturation));
+
     const effectiveCredit =
-      externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
+      externalDopamine > 0.2
+        ? 1
+        : externalCortisol > 0.35
+          ? -1
+          : motorResonanceCredit !== 0
+            ? motorResonanceCredit
+            : lockPulse >= 1 / OCTAVE || lockMaturation >= 0.25
+              ? 1
+              : 0;
+
     if (effectiveCredit !== 0) {
       for (let i = 0; i < activeCount; i++) {
         const bId = this.activeBranchIds[i];
         if ((this.brFlags[bId] & FLAG_ALIVE) === 0) continue;
         const elig = this.brEligibility[bId];
-        if (elig === 0) continue;
+        const isLineLocked = (this.brFlags[bId] & FLAG_LOCKED) !== 0;
+        const dstId = this.brDst[bId];
+        const inLockedChunk = hasChunks && this.isChunkLockedAt(this.termX[dstId], this.termY[dstId]);
+        if (elig === 0 && !(effectiveCredit > 0 && (isLineLocked || inLockedChunk))) continue;
+
         const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
         const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
         if (effectiveCredit > 0) {
-          const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+          // Maturation credit flows along eligible winning trails, locked vector lines, and locked spatial chunks!
+          if (!isLineLocked && !inLockedChunk && motorResonanceCredit <= 0 && externalDopamine <= 0.2) continue;
+          const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) + (isLineLocked && inLockedChunk ? 1 : 0);
           const nextVit = Math.min(255, Math.min(localOct * 2, this.brVitality[bId] + bonus));
           this.brVitality[bId] = nextVit;
           this.brTrust[bId] = Math.min(TRUST_MAX, Math.round((nextVit / Math.max(1, localOct * 2)) * TRUST_MAX));
@@ -1450,6 +1557,7 @@ export class WaveSoANetwork {
             this.brFlags[bId] |= FLAG_PERMANENT;
             this.brConsolidation[bId] = localOct;
             this.permanentBranches++;
+            this.tickMaturedLines++;
           }
         } else if (!isPerm) {
           if (this.brVitality[bId] > 1) this.brVitality[bId]--;
@@ -1474,23 +1582,21 @@ export class WaveSoANetwork {
     this.waveCurCount = this.waveNextCount;
     this.waveNextCount = 0;
 
-    this.activeBranchCount = activeCount;
-    this.frozenBranches = frozenCount;
-    const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
-    this.lastAvgSurprise = curAvg;
-
-    // 7. Principle III: Formalized Chron (argmax) & Dimensionless Time-Derivative Chemicals (D / A / C / S)
+    // 7. Principle III: Formalized Chron (argmax) & Dimensionless Lock-On / Time-Derivative Chemicals (D / A / C / S)
     this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
 
-    const prevAvg = this.prevAvgSurprise;
-    const progress = Math.max(0, prevAvg - curAvg);
-    const surge = Math.max(0, curAvg - prevAvg);
-    this.prevAvgSurprise = curAvg;
-
-    const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
-    // Dopamine: exact fractional error reduction Δρ_s / ρ_s + external reward (zero magic *4!)
-    const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
-    const rawDopa = clamp01(fracDrop + (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) + externalDopamine);
+    // Dopamine / Maturation: combines phasic error-drop & lock-on bursts with sustained lock-on maturation tone + reward
+    const postMatPulse =
+      activeCount > 0
+        ? Math.min(1, (this.tickNewlyLockedLines + this.tickMaturedLines) / Math.max(1, Math.min(activeCount, OCTAVE)))
+        : 0;
+    const totalLockPulse = clamp01(Math.max(lockPulse, postMatPulse));
+    this.lastMaturationSignal = clamp01(Math.max(totalLockPulse, lockMaturation));
+    const rawDopa = clamp01(
+      Math.max(totalLockPulse, lockMaturation * 0.75) +
+        (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) +
+        externalDopamine,
+    );
     this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.5 + rawDopa * 0.5);
 
     // Adrenaline: exact fractional surprise surge + Chron beatRate + polarity flip (zero magic *4!)
@@ -1668,10 +1774,22 @@ export class WaveSoANetwork {
     this.brSurpriseRatio[bId] = ratioFixed;
     this.brFlags[bId] |= FLAG_ACTIVE;
 
+    const wasLocked = (this.brFlags[bId] & FLAG_LOCKED) !== 0;
+    const isLocked = ratioFixed <= OCTAVE; // Zero or near-zero (rho_s <= 1/8) vector-line lock-on!
+    if (isLocked) {
+      this.brFlags[bId] |= FLAG_LOCKED;
+      this.tickLockedLines++;
+      if (!wasLocked) {
+        this.tickNewlyLockedLines++;
+      }
+    } else {
+      this.brFlags[bId] &= ~FLAG_LOCKED;
+    }
+
     if (blendedRatio === 0) {
       this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
       this.brFlags[bId] |= FLAG_FROZEN;
-    } else if (ratioFixed <= OCTAVE) {
+    } else if (isLocked) {
       // Harmonic match (rho_s <= 1/8)
       this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + (OCTAVE >> 1));
       this.brFlags[bId] &= ~FLAG_FROZEN;
@@ -1814,7 +1932,9 @@ export class WaveSoANetwork {
     this.termSurpriseBits[tId] = bestErr;
 
     const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
-    const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+    const chunkMat = this.getChunkMaturationAt(this.termX[tId], this.termY[tId]);
+    const spatialLockedBonus = spatialErr <= 1 / OCTAVE || chunkMat >= OCTAVE >> 1 ? 1 : 0;
+    const dopaMatBonus = this.chemicals.dopamine >= 0.5 ? 1 : 0;
     const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
 
     // Adaptive re-crystallization of interior hub prediction under persistent high surprise (rho_s > 3/8)
@@ -1856,7 +1976,7 @@ export class WaveSoANetwork {
         // Principle IV: Local-octave permanence threshold (1 unbroken local Chron octave at depth z!)
         const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
         if (bestRatio <= harmonicCut) {
-          const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus;
+          const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
           const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
           this.brVitality[cur] = nextVit;
           const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
@@ -1865,6 +1985,7 @@ export class WaveSoANetwork {
             this.brFlags[cur] |= FLAG_PERMANENT;
             this.brConsolidation[cur] = localOct;
             this.permanentBranches++;
+            this.tickMaturedLines++;
           }
         } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
           this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
@@ -1874,6 +1995,7 @@ export class WaveSoANetwork {
             this.brFlags[cur] |= FLAG_PERMANENT;
             this.brConsolidation[cur] = localOct;
             this.permanentBranches++;
+            this.tickMaturedLines++;
           }
         } else if (!isPerm) {
           // High-surprise lone dead-end twig or non-resonant winner pays metabolic cost!
@@ -2356,6 +2478,9 @@ export class WaveSoANetwork {
       convergentHubs: this.convergentHubs,
       frozenBranches: this.frozenBranches,
       permanentBranches: this.permanentBranches,
+      lockedLines: this.tickLockedLines,
+      lockedChunks: this.lastLockedChunks,
+      maturationSignal: this.lastMaturationSignal,
       prunedCount: this.prunedCount,
       structuralPrunedCount: this.structuralPrunedCount,
       crystallizedCount: this.crystallizedCount,

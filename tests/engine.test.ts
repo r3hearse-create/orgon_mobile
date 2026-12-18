@@ -29,6 +29,7 @@ import {
   CONSOLIDATION_THRESHOLD,
   DEFAULT_SNAP_RADIUS,
   FLAG_ALIVE,
+  FLAG_LOCKED,
   FLAG_PERMANENT,
   LAYER_COUNT,
   LAYER_MAX,
@@ -1235,6 +1236,77 @@ test('Principle II, III & V: Threshold-free Chron argmax, 8-bit Cortisol stall r
     `Burst duration must scale inversely with live tickHz (4Hz=${slowAudio.burstSec}s vs 20Hz=${fastAudio.burstSec}s)`,
   );
 });
+
+test('Lock-On Dopamine Maturation Signal triggers on both vector-line lock-on and 8x8 chunk-wise lock-on', () => {
+  // 1. Vector-line lock-on: when branches lock onto zero/near-zero error, FLAG_LOCKED sets,
+  //    Dopamine & maturationSignal surge, and locked circuits mature rapidly into FLAG_PERMANENT!
+  const net = new WaveSoANetwork({
+    maxNodes: 4096,
+    portLayout: 'circle',
+    portCount: 8,
+    activeBudget: 1200,
+    growthPerTick: 0,
+    seed: 5151,
+  });
+
+  // Start unlocked on mismatched high-error stimulus
+  const hotChunks = new Float32Array(64).fill(0.85);
+  let stats = net.step('XYZ', hotChunks);
+  for (let t = 0; t < 5; t++) {
+    stats = net.step(t % 2 === 0 ? 'XYZ' : 'IJK', hotChunks);
+  }
+  const unlockedDopa = stats.chemicals.dopamine;
+  assert.equal(stats.lockedChunks, 0, 'High-error chunks (0.85) must report 0 locked chunks');
+
+  // Now lock 16 spatial chunks (1 quadrant + adjacent band) down to near-zero error (0.04 <= 1/8) -> chunk-wise lock-on!
+  const partialLockChunks = new Float32Array(64).fill(0.85);
+  for (let c = 0; c < 16; c++) partialLockChunks[c] = 0.04;
+  const chunkLockStats = net.step('XYZ', partialLockChunks);
+  assert.equal(chunkLockStats.lockedChunks, 16, `Expected 16 newly locked spatial chunks (got ${chunkLockStats.lockedChunks})`);
+  assert.ok(net.chunkMaturation[0] >= 1 && net.chunkMaturation[63] === 0, 'Locked chunk maturation must increment while unlocked stays 0');
+  assert.ok(
+    chunkLockStats.chemicals.dopamine > unlockedDopa,
+    `Chunk-wise lock-on must trigger Dopamine surge (${unlockedDopa.toFixed(3)} -> ${chunkLockStats.chemicals.dopamine.toFixed(3)})`,
+  );
+  assert.ok(
+    chunkLockStats.maturationSignal >= 0.5,
+    `Expected strong chunk-wise maturationSignal >= 0.5 (got ${chunkLockStats.maturationSignal})`,
+  );
+
+  // 2. Vector-line lock-on: align motor feeder vector lines to exact 0-op match on 'A' (even without spatial chunks!)
+  const lineNet = new WaveSoANetwork({
+    maxNodes: 2048,
+    portLayout: 'circle',
+    portCount: 8,
+    activeBudget: 1200,
+    growthPerTick: 0,
+    seed: 5152,
+  });
+  for (let b = 0; b < lineNet.branchCount; b++) {
+    if (lineNet.termRole[lineNet.brDst[b]] === ROLE_MOTOR_PORT) {
+      lineNet.setBranchOperators(b, []);
+    }
+  }
+  let lineStats = lineNet.step('A');
+  for (let t = 0; t < 8; t++) {
+    lineStats = lineNet.step('A');
+  }
+  assert.ok(lineStats.lockedLines > 0, `Expected vector lines to lock on (got lockedLines=${lineStats.lockedLines})`);
+  let flaggedLocked = 0;
+  for (let b = 0; b < lineNet.branchCount; b++) {
+    if (lineNet.brFlags[b] & FLAG_LOCKED) flaggedLocked++;
+  }
+  assert.ok(flaggedLocked > 0, 'Locked vector lines must carry FLAG_LOCKED');
+  assert.ok(
+    lineStats.chemicals.dopamine >= 0.5,
+    `Vector-line lock-on must sustain strong Dopamine maturation signal >= 0.5 (got ${lineStats.chemicals.dopamine})`,
+  );
+  assert.ok(
+    lineStats.permanentBranches > 0,
+    `Dopamine maturation signal must mature locked vector lines into FLAG_PERMANENT within 1 octave (got ${lineStats.permanentBranches})`,
+  );
+});
+
 
 
 

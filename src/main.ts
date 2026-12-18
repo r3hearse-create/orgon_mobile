@@ -638,6 +638,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <span>CASCADE: <b id="errCascadeVal">--</b></span>
                 <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
+                <span>LOCK: <b id="errLockMat" style="color:#00B800;">0 br · 0/64c</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
             </div>
@@ -1463,6 +1464,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         (root.querySelector('#errDopa') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
         (root.querySelector('#errAdren') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
         (root.querySelector('#errCort') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
+        const errLockEl = root.querySelector('#errLockMat') as HTMLElement | null;
+        if (errLockEl) {
+          errLockEl.textContent = `${fmtNum(lastStats.lockedLines)} br · ${lastStats.lockedChunks}/64c`;
+        }
         (root.querySelector('#errEngrams') as HTMLElement).textContent = `${lastStats.memory.engramCount}`;
       }
 

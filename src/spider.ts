@@ -775,10 +775,11 @@ export class OrgonSpiderAgent {
         this.env.startTrial('cue');
       }
     } else if (this.mode === 'cue' && this.epSteps >= 18) {
-      // Cortisol loop-breaker: apply -z INHIBIT veto to stalling actions so the spider escapes unproductive loops!
-      const stallSpan = Math.min(2, this.epTrace.length);
+      // Cortisol loop-breaker: apply -z INHIBIT veto across the stalling cycle so the spider escapes 2..6-step loops!
+      const stallSpan = Math.min(6, this.epTrace.length);
       for (let k = 0; k < stallSpan; k++) {
         const st = this.epTrace[this.epTrace.length - 1 - k];
+        if (st.pageId === 1) continue; // preserve leaving CUE_HUB -> CHOICE_GATE
         this.net.memory.recordEpisode(
           st.ctxLo,
           st.ctxHi,
@@ -786,7 +787,7 @@ export class OrgonSpiderAgent {
           st.inHash,
           st.action,
           0,
-          0.55,
+          0.85,
           nextObs.inMask,
           '',
           this.stepCount,
