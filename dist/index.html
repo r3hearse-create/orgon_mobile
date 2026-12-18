@@ -2675,6 +2675,10 @@ class WaveSoANetwork {
     termLastHopTick;
     termFireCharge;
     termFiredTick;
+    termChronAge;
+    termChronBeatBits;
+    termChronPol;
+    termPrevMask;
     brSrc;
     brDst;
     brNextIn;
@@ -2726,6 +2730,13 @@ class WaveSoANetwork {
         cortisol: 0,
         calm: 1
     };
+    chron = {
+        lockRatio: 0,
+        beatRate: 0,
+        polarity: 0,
+        settlingTicks: 0,
+        regime: 'SEARCH'
+    };
     lastLayer0Surprise = 0.5;
     lastCascadeSurprise = 0.5;
     lastResidualPlusMask = 0;
@@ -2737,6 +2748,12 @@ class WaveSoANetwork {
     lastAvgSurprise = 0.5;
     prevAvgSurprise = 0.5;
     prevWorldSlope = 0;
+    prevWorldMask = 0;
+    prevWorldDf = 0;
+    prevWorldDiff = 0;
+    prevGlobalPol = 0;
+    chronBeatBits = 0;
+    chronSettlingTicks = 0;
     slowLayerSig = 0;
     lastChunkError = null;
     depthTermCounts = new Uint32Array(LAYER_COUNT);
@@ -2780,6 +2797,10 @@ class WaveSoANetwork {
         this.termLastHopTick = new Uint32Array(N);
         this.termFireCharge = new Uint16Array(N);
         this.termFiredTick = new Uint32Array(N);
+        this.termChronAge = new Uint16Array(N);
+        this.termChronBeatBits = new Uint8Array(N);
+        this.termChronPol = new Int8Array(N);
+        this.termPrevMask = new Uint32Array(N);
         this.depthBestTerm.fill(-1);
         this.depthBestErr.fill(255);
         this.brSrc = new Uint32Array(N);
@@ -3222,6 +3243,9 @@ class WaveSoANetwork {
                 bId = this.brNextIn[bId];
             }
             this.commitWinningPrediction(mId);
+            const winBr = this.findWinnerBranch(mId);
+            const arrMask = winBr !== -1 ? this.brOutMask[winBr] : worldMask;
+            this.updateTerminalChron(mId, arrMask);
             this.termLastHopTick[mId] = stamp;
             const leaked = this.termFireCharge[mId] * (OCTAVE - 1) >> 3;
             const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
@@ -3324,6 +3348,8 @@ class WaveSoANetwork {
         for (const tId of touchedTerminals){
             this.resolveConvergentTerminal(tId);
             this.commitWinningPrediction(tId);
+            const tWin = this.findWinnerBranch(tId);
+            if (tWin !== -1) this.updateTerminalChron(tId, this.brOutMask[tWin]);
             this.termLastHopTick[tId] = stamp;
             const tz = this.termZ[tId];
             const tzIdx = depthToIdx(tz);
@@ -3372,13 +3398,14 @@ class WaveSoANetwork {
         this.frozenBranches = frozenCount;
         const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
         this.lastAvgSurprise = curAvg;
+        this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
         const progress = Math.max(0, this.prevAvgSurprise - curAvg);
         const spike = Math.max(0, curAvg - this.prevAvgSurprise);
         this.prevAvgSurprise = curAvg;
         const clamp01 = (v)=>v < 0 ? 0 : v > 1 ? 1 : v;
         const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
         this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
-        const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + (externalCortisol > 0.35 ? 0.375 : 0);
+        const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + this.chron.beatRate * 0.25 + (externalCortisol > 0.35 ? 0.375 : 0);
         this.chemicals.adrenaline = clamp01(this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0));
         const unresolved = curAvg > 0.25 && progress <= 0.005 ? curAvg : 0;
         this.chemicals.cortisol = clamp01(this.chemicals.cortisol * (7 / OCTAVE) + (unresolved + externalCortisol) * (1 / OCTAVE) + externalCortisol * 0.25);
@@ -3394,6 +3421,67 @@ class WaveSoANetwork {
             this.lastDeepestWord = this.getTerminalWord(deepId);
         }
         return this.getStats();
+    }
+    updateTerminalChron(tId, arrMask) {
+        const obsMask = this.termPrevMask[tId];
+        const ex = inhibit32(arrMask, obsMask);
+        const df = inhibit32(obsMask, arrMask);
+        const exBits = popcount32(ex);
+        const dfBits = popcount32(df);
+        const totalDiff = exBits + dfBits;
+        const instPol = totalDiff > 0 ? Math.round((exBits - dfBits) / totalDiff * OCTAVE_SQ) : 0;
+        const prevPol = this.termChronPol[tId];
+        const flipped = prevPol * instPol < 0 || totalDiff >= OCTAVE && instPol === 0 && prevPol !== 0;
+        this.termChronBeatBits[tId] = ((this.termChronBeatBits[tId] << 1 | (flipped ? 1 : 0)) & 0xff) >>> 0;
+        if (flipped) {
+            this.termChronAge[tId] = 0;
+        } else if (totalDiff <= 2 || prevPol * instPol >= 0) {
+            const curAge = this.termChronAge[tId];
+            if (curAge < 65535) this.termChronAge[tId] = curAge + 1;
+        }
+        const smoothedPol = Math.round(prevPol * 0.625 + instPol * 0.375);
+        this.termChronPol[tId] = Math.max(-OCTAVE_SQ, Math.min(OCTAVE_SQ, smoothedPol));
+        this.termPrevMask[tId] = arrMask >>> 0;
+    }
+    updateGlobalChron(worldMask, polarityFlip, resPlusMask, resMinusMask) {
+        const wEx = inhibit32(worldMask, this.prevWorldMask);
+        const wDf = inhibit32(this.prevWorldMask, worldMask);
+        const wDiff = popcount32((wEx | wDf) >>> 0);
+        const plusBits = popcount32(resPlusMask);
+        const minusBits = popcount32(resMinusMask);
+        const resTot = plusBits + minusBits;
+        const instPol = resTot > 0 ? (plusBits - minusBits) / resTot : 0;
+        const opponentReturn = this.prevWorldDiff > 0 && wDiff > 0 && (wEx & this.prevWorldDf) !== 0;
+        const polReversed = this.prevGlobalPol * instPol < -0.05;
+        const beatHit = this.tick > 1 && (polarityFlip || opponentReturn || polReversed);
+        this.chronBeatBits = ((this.chronBeatBits << 1 | (beatHit ? 1 : 0)) & 0xff) >>> 0;
+        const beatRate = popcount32(this.chronBeatBits) / OCTAVE;
+        if (beatHit) {
+            this.chronSettlingTicks = 0;
+        } else if (wDiff === 0 || this.lastCascadeSurprise <= 0.125) {
+            this.chronSettlingTicks = Math.min(65535, this.chronSettlingTicks + 1);
+        } else {
+            this.chronSettlingTicks = Math.max(0, this.chronSettlingTicks - 1);
+        }
+        const lockRatio = Math.min(1, this.chronSettlingTicks / OCTAVE);
+        const smoothedPol = this.chron.polarity * 0.625 + instPol * 0.375;
+        let regime = 'SEARCH';
+        if (beatRate >= 3 / OCTAVE) {
+            regime = 'OPPONENT_BEAT';
+        } else if (lockRatio >= 0.5 && beatRate < 2 / OCTAVE && this.lastCascadeSurprise <= 0.25) {
+            regime = 'FAINT_OVERLAP';
+        } else if (beatRate < 3 / OCTAVE && (Math.abs(smoothedPol) >= 0.15 || this.lastLayer0Surprise > 0.25)) {
+            regime = 'CONTRAST';
+        }
+        this.chron.lockRatio = lockRatio;
+        this.chron.beatRate = beatRate;
+        this.chron.polarity = Math.max(-1, Math.min(1, smoothedPol));
+        this.chron.settlingTicks = this.chronSettlingTicks;
+        this.chron.regime = regime;
+        this.prevWorldMask = worldMask >>> 0;
+        this.prevWorldDf = wDf >>> 0;
+        this.prevWorldDiff = wDiff;
+        this.prevGlobalPol = instPol;
     }
     findWinnerBranch(tId) {
         let cur = this.termFirstIn[tId];
@@ -3827,17 +3915,87 @@ class WaveSoANetwork {
                 active: lastHop > 0 && this.tick - lastHop <= 16
             });
         }
+        const motorProfiles = this.getMotorResonanceProfiles();
         return {
             tick: this.tick,
             layers,
             motorPorts,
+            motorProfiles,
             terminals,
             totalTerminals: this.termCount,
             firedMask: this.motorFiredMask,
             totalMotorFires: this.totalMotorFires,
             masterWordGroup: masterWords.length > 0 ? masterWords.join(' ') : this.lastMotorWord || 'A',
-            coherence: cohN > 0 ? cohSum / cohN : 0
+            coherence: cohN > 0 ? cohSum / cohN : 0,
+            chron: {
+                lockRatio: this.chron.lockRatio,
+                beatRate: this.chron.beatRate,
+                polarity: this.chron.polarity,
+                settlingTicks: this.chron.settlingTicks,
+                regime: this.chron.regime
+            }
         };
+    }
+    getMotorResonanceProfiles() {
+        const profiles = [];
+        for(let i = 0; i < this.motorPortIds.length; i++){
+            const mid = this.motorPortIds[i];
+            const off = mid * WORD_STRIDE;
+            const len = Math.max(1, Math.min(WORD_STRIDE, this.termArrLen[mid]));
+            const counts = [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+            ];
+            let total = 0;
+            let placeSum = 0;
+            let slopeRaw = 0;
+            let prevSym = -1;
+            for(let k = 0; k < len; k++){
+                const s = this.termArrSyms[off + k] & 0x1f;
+                if (s < 26) {
+                    counts[s & 7]++;
+                    placeSum += s >>> 3;
+                    total++;
+                    if (prevSym >= 0) {
+                        if (s > prevSym) slopeRaw++;
+                        else if (s < prevSym) slopeRaw--;
+                    }
+                    prevSym = s;
+                } else {
+                    prevSym = -1;
+                }
+            }
+            const bandWeights = counts.map((c)=>total > 0 ? c / total : i === 0 ? 1 : 0);
+            let centroid = 0;
+            for(let b = 0; b < 8; b++)centroid += b * bandWeights[b];
+            const avgPlace = total > 0 ? placeSum / total : 0;
+            const slope = total > 1 ? Math.max(-1, Math.min(1, slopeRaw / (total - 1))) : 0;
+            const placeScale = Math.pow(1.26, avgPlace);
+            const chronLock = Math.min(1, this.termChronAge[mid] / OCTAVE);
+            const chronBeat = popcount32(this.termChronBeatBits[mid]) / OCTAVE;
+            const chronPolarity = this.termChronPol[mid] / OCTAVE_SQ;
+            profiles.push({
+                index: i,
+                terminalId: mid,
+                word: this.getTerminalWord(mid),
+                charge: Math.min(1, this.termFireCharge[mid] / MOTOR_FIRE_THRESHOLD),
+                fired: (this.motorFiredMask & 1 << i) !== 0,
+                bandWeights,
+                centroid,
+                slope,
+                placeScale,
+                chronLock,
+                chronBeat,
+                chronPolarity
+            });
+        }
+        return profiles;
     }
     getStats() {
         const wordArenaAllocated = (this.termWordCap * 2 + this.brWordCap) * WORD_STRIDE;
@@ -3881,6 +4039,13 @@ class WaveSoANetwork {
                 adrenaline: this.chemicals.adrenaline,
                 cortisol: this.chemicals.cortisol,
                 calm: this.chemicals.calm
+            },
+            chron: {
+                lockRatio: this.chron.lockRatio,
+                beatRate: this.chron.beatRate,
+                polarity: this.chron.polarity,
+                settlingTicks: this.chron.settlingTicks,
+                regime: this.chron.regime
             },
             memory: memStats,
             motorWord: this.lastMotorWord,
@@ -4657,6 +4822,12 @@ class OrgonSpiderAgent {
                 this.env.startTrial('cue');
             }
         } else if (this.mode === 'cue' && this.epSteps >= 18) {
+            const stallSpan = Math.min(2, this.epTrace.length);
+            for(let k = 0; k < stallSpan; k++){
+                const st = this.epTrace[this.epTrace.length - 1 - k];
+                this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, 0, 0.55, nextObs.inMask, '', this.stepCount);
+            }
+            this.lastCortisol = 0.65;
             this.episodeCount++;
             this.recentTrials.push(0);
             if (this.recentTrials.length > 24) this.recentTrials.shift();
@@ -4885,21 +5056,58 @@ const BASE8_RATIOS = [
     1.875,
     2.0
 ];
+function computeMotorResonatorParams(profile, carrierHz = 440) {
+    const idx = profile.index & 7;
+    const baseF = carrierHz * BASE8_RATIOS[idx];
+    const centroidShift = 1 + (profile.centroid - 3.5) * 0.045;
+    const polarityShift = 1 + profile.chronPolarity * 0.09;
+    const freqHz = Math.max(200, Math.min(5600, baseF * profile.placeScale * centroidShift * polarityShift));
+    const q = Math.max(1.8, Math.min(14.0, 2.4 + profile.chronLock * 9.6 - profile.chronBeat * 1.5));
+    const burstSec = Math.max(0.14, Math.min(0.32, 0.20 + profile.chronLock * 0.09 - profile.chronBeat * 0.05));
+    const gain = Math.max(0.08, Math.min(0.65, 0.22 + profile.charge * 0.24 + (profile.fired ? 0.16 : 0)));
+    const pan = (idx / 7 * 2 - 1) * 0.7;
+    return {
+        index: idx,
+        freqHz,
+        q,
+        gain,
+        burstSec,
+        pan
+    };
+}
 class Layer0AudioSynth {
     ctx = null;
+    compressor = null;
     masterGain = null;
-    formantFilter = null;
-    droneOsc = null;
-    droneGain = null;
-    voiceOscs = [];
-    voiceGains = [];
-    continuousStarted = false;
+    liveInputBus = null;
+    dryBurstGate = null;
+    motorFilters = [];
+    motorGates = [];
+    bankReady = false;
+    connectedLiveSource = null;
+    liveSourceActive = false;
     enabled = false;
-    mode = 'harmonic';
-    carrierHz = 220;
-    lastUpdateAt = 0;
+    mode = 'resonance';
+    carrierHz = 440;
+    wetMix = 0.85;
+    lastBurstCount = 0;
+    lastBurstAt = 0;
     bandHz(b) {
         return this.carrierHz * BASE8_RATIOS[b & 7];
+    }
+    attachContext(sharedCtx) {
+        if (this.ctx === sharedCtx) return;
+        this.ctx = sharedCtx;
+        this.bankReady = false;
+        this.motorFilters = [];
+        this.motorGates = [];
+        this.liveInputBus = null;
+        this.dryBurstGate = null;
+        this.compressor = null;
+        this.masterGain = null;
+    }
+    getAudioContext() {
+        return this.ensureContext();
     }
     ensureContext() {
         if (typeof window === 'undefined') return null;
@@ -4913,84 +5121,232 @@ class Layer0AudioSynth {
         }
         return this.ctx;
     }
-    ensureContinuousBank(ctx) {
-        if (this.continuousStarted) return;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(1100, ctx.currentTime);
-        filter.Q.setValueAtTime(3.2, ctx.currentTime);
+    ensureResonanceBank(ctx) {
+        if (this.bankReady) return;
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.setValueAtTime(-16, ctx.currentTime);
+        comp.knee.setValueAtTime(18, ctx.currentTime);
+        comp.ratio.setValueAtTime(6, ctx.currentTime);
+        comp.attack.setValueAtTime(0.005, ctx.currentTime);
+        comp.release.setValueAtTime(0.12, ctx.currentTime);
         const master = ctx.createGain();
-        master.gain.setValueAtTime(0.0001, ctx.currentTime);
-        filter.connect(master);
+        master.gain.setValueAtTime(this.enabled ? 0.82 : 0.0001, ctx.currentTime);
+        comp.connect(master);
         master.connect(ctx.destination);
-        this.formantFilter = filter;
-        this.masterGain = master;
-        this.voiceOscs = [];
-        this.voiceGains = [];
-        for(let b = 0; b < 8; b++){
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = b < 4 ? 'sine' : 'triangle';
-            osc.frequency.setValueAtTime(this.bandHz(b), ctx.currentTime);
-            gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-            osc.connect(gain);
-            gain.connect(filter);
-            osc.start();
-            this.voiceOscs.push(osc);
-            this.voiceGains.push(gain);
+        const inputBus = ctx.createGain();
+        inputBus.gain.setValueAtTime(1.35, ctx.currentTime);
+        const dryGate = ctx.createGain();
+        dryGate.gain.setValueAtTime(0.0001, ctx.currentTime);
+        inputBus.connect(dryGate);
+        dryGate.connect(comp);
+        this.motorFilters = [];
+        this.motorGates = [];
+        for(let m = 0; m < 8; m++){
+            const filt = ctx.createBiquadFilter();
+            filt.type = 'bandpass';
+            filt.frequency.setValueAtTime(this.bandHz(m), ctx.currentTime);
+            filt.Q.setValueAtTime(4.5, ctx.currentTime);
+            const gate = ctx.createGain();
+            gate.gain.setValueAtTime(0.0001, ctx.currentTime);
+            inputBus.connect(filt);
+            filt.connect(gate);
+            if (typeof ctx.createStereoPanner === 'function') {
+                const panner = ctx.createStereoPanner();
+                panner.pan.setValueAtTime((m / 7 * 2 - 1) * 0.68, ctx.currentTime);
+                gate.connect(panner);
+                panner.connect(comp);
+            } else {
+                gate.connect(comp);
+            }
+            this.motorFilters.push(filt);
+            this.motorGates.push(gate);
         }
-        const dOsc = ctx.createOscillator();
-        const dGain = ctx.createGain();
-        dOsc.type = 'sine';
-        dOsc.frequency.setValueAtTime(this.bandHz(0) * 0.5, ctx.currentTime);
-        dGain.gain.setValueAtTime(0.0001, ctx.currentTime);
-        dOsc.connect(dGain);
-        dGain.connect(filter);
-        dOsc.start();
-        this.droneOsc = dOsc;
-        this.droneGain = dGain;
-        this.continuousStarted = true;
+        this.compressor = comp;
+        this.masterGain = master;
+        this.liveInputBus = inputBus;
+        this.dryBurstGate = dryGate;
+        this.bankReady = true;
+    }
+    connectLiveInput(source, sharedCtx) {
+        if (this.connectedLiveSource && this.liveInputBus) {
+            try {
+                this.connectedLiveSource.disconnect(this.liveInputBus);
+            } catch  {}
+        }
+        this.connectedLiveSource = null;
+        this.liveSourceActive = false;
+        if (!source || !sharedCtx) return;
+        this.attachContext(sharedCtx);
+        this.ensureResonanceBank(sharedCtx);
+        if (this.liveInputBus) {
+            source.connect(this.liveInputBus);
+            this.connectedLiveSource = source;
+            this.liveSourceActive = true;
+        }
+    }
+    hasLiveAudioInput() {
+        return this.liveSourceActive;
     }
     setEnabled(on) {
         this.enabled = on;
         const ctx = this.ensureContext();
         if (!ctx) return;
-        if (on) {
-            this.ensureContinuousBank(ctx);
-            if (this.masterGain) {
-                const now = ctx.currentTime;
-                this.masterGain.gain.cancelScheduledValues(now);
-                this.masterGain.gain.setTargetAtTime(0.55, now, 0.25);
-            }
-        } else if (this.masterGain) {
+        this.ensureResonanceBank(ctx);
+        if (this.masterGain) {
             const now = ctx.currentTime;
             this.masterGain.gain.cancelScheduledValues(now);
-            this.masterGain.gain.setTargetAtTime(0.0001, now, 0.18);
+            this.masterGain.gain.setTargetAtTime(on ? 0.82 : 0.0001, now, 0.04);
         }
+        if (!on) {
+            const now = ctx.currentTime;
+            for(let m = 0; m < this.motorGates.length; m++){
+                this.motorGates[m].gain.cancelScheduledValues(now);
+                this.motorGates[m].gain.setTargetAtTime(0.0001, now, 0.02);
+            }
+            if (this.dryBurstGate) {
+                this.dryBurstGate.gain.cancelScheduledValues(now);
+                this.dryBurstGate.gain.setTargetAtTime(0.0001, now, 0.02);
+            }
+        }
+    }
+    triggerMotorBursts(profiles, chron, pdmScanline, force = false) {
+        if (!this.enabled && !force) return;
+        const ctx = this.ensureContext();
+        if (!ctx) return;
+        this.ensureResonanceBank(ctx);
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!force && nowMs - this.lastBurstAt < 145) return;
+        const firing = profiles.filter((p)=>p.fired);
+        const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 4) : [];
+        if (activeSet.length === 0) return;
+        this.lastBurstAt = nowMs;
+        this.lastBurstCount++;
+        if (this.mode === 'pdm' && pdmScanline && pdmScanline.length > 0) {
+            this.playShortPdmBurst(ctx, pdmScanline);
+            return;
+        }
+        if (this.mode === 'resonance' && this.liveSourceActive && this.motorFilters.length >= 8) {
+            this.fireLiveResonanceBankBursts(ctx, activeSet, chron);
+            return;
+        }
+        this.fireSynthMotorBursts(ctx, activeSet, chron);
     }
     trigger(token, pdmScanline, force = false) {
         if (!this.enabled && !force) return;
         const ctx = this.ensureContext();
         if (!ctx) return;
-        const nowMs = performance.now();
         if (this.mode === 'pdm' && pdmScanline && pdmScanline.length > 0) {
-            if (!force && nowMs - this.lastUpdateAt < 520) return;
-            this.lastUpdateAt = nowMs;
-            this.playFluidPDM(ctx, pdmScanline);
+            this.playShortPdmBurst(ctx, pdmScanline);
             return;
         }
-        if (this.enabled && !force) {
-            if (nowMs - this.lastUpdateAt < 280) return;
-            this.lastUpdateAt = nowMs;
-            this.ensureContinuousBank(ctx);
-            this.steerContinuousChirp(ctx, token, 0.95);
-            return;
+        const spec = this.analyzeWordSpectrum(token);
+        const fakeProfile = {
+            index: 0,
+            terminalId: 0,
+            word: token || 'A',
+            charge: 1,
+            fired: true,
+            bandWeights: spec.weights,
+            centroid: spec.centroid,
+            slope: Math.max(-1, Math.min(1, spec.slope * 0.25)),
+            placeScale: spec.placeScale,
+            chronLock: 0.65,
+            chronBeat: 0.125,
+            chronPolarity: 0.25
+        };
+        this.fireSynthMotorBursts(ctx, [
+            fakeProfile
+        ]);
+    }
+    fireLiveResonanceBankBursts(ctx, motors, chron) {
+        const now = ctx.currentTime;
+        const beatPulse = chron && chron.beatRate >= 0.375 ? 0.85 : 1.0;
+        let maxDur = 0.16;
+        for(let i = 0; i < motors.length; i++){
+            const p = motors[i];
+            const m = p.index & 7;
+            const filt = this.motorFilters[m];
+            const gate = this.motorGates[m];
+            if (!filt || !gate) continue;
+            const params = computeMotorResonatorParams(p, this.carrierHz);
+            if (params.burstSec > maxDur) maxDur = params.burstSec;
+            filt.frequency.cancelScheduledValues(now);
+            filt.frequency.setTargetAtTime(params.freqHz, now, 0.012);
+            filt.Q.cancelScheduledValues(now);
+            filt.Q.setTargetAtTime(params.q, now, 0.015);
+            const peakGain = Math.min(1.6, (0.55 + params.gain * 1.4) * this.wetMix * beatPulse);
+            gate.gain.cancelScheduledValues(now);
+            gate.gain.setValueAtTime(Math.max(0.0001, gate.gain.value), now);
+            gate.gain.linearRampToValueAtTime(peakGain, now + 0.016);
+            gate.gain.exponentialRampToValueAtTime(0.0001, now + params.burstSec);
         }
-        this.lastUpdateAt = nowMs;
-        this.playOneShotFluidChirp(ctx, token);
+        if (this.dryBurstGate) {
+            const dryPeak = Math.max(0.0001, (1 - this.wetMix) * 0.45);
+            this.dryBurstGate.gain.cancelScheduledValues(now);
+            this.dryBurstGate.gain.setValueAtTime(Math.max(0.0001, this.dryBurstGate.gain.value), now);
+            this.dryBurstGate.gain.linearRampToValueAtTime(dryPeak, now + 0.016);
+            this.dryBurstGate.gain.exponentialRampToValueAtTime(0.0001, now + maxDur);
+        }
+    }
+    fireSynthMotorBursts(ctx, motors, chron) {
+        const now = ctx.currentTime;
+        const outDest = this.compressor ?? ctx.destination;
+        const chosen = motors.slice(0, 4);
+        const normScale = 1 / Math.sqrt(chosen.length);
+        for(let i = 0; i < chosen.length; i++){
+            const p = chosen[i];
+            const params = computeMotorResonatorParams(p, this.carrierHz);
+            const dur = params.burstSec;
+            const filt = ctx.createBiquadFilter();
+            filt.type = 'bandpass';
+            filt.Q.setValueAtTime(Math.min(10, params.q * 0.75), now);
+            filt.frequency.setValueAtTime(params.freqHz, now);
+            const bend = Math.pow(2, Math.max(-0.28, Math.min(0.28, p.slope * 0.22)));
+            filt.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(5600, params.freqHz * bend)), now + dur);
+            const env = ctx.createGain();
+            const peak = Math.min(0.32, params.gain * 0.46 * normScale);
+            env.gain.setValueAtTime(0.0001, now);
+            env.gain.linearRampToValueAtTime(peak, now + 0.014);
+            if (p.chronBeat >= 0.375 || chron && chron.beatRate >= 0.375) {
+                env.gain.linearRampToValueAtTime(peak * 0.35, now + dur * 0.45);
+                env.gain.linearRampToValueAtTime(peak * 0.85, now + dur * 0.62);
+            }
+            env.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+            const osc1 = ctx.createOscillator();
+            osc1.type = 'triangle';
+            osc1.frequency.setValueAtTime(params.freqHz, now);
+            osc1.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(5600, params.freqHz * bend)), now + dur);
+            let domBand = 0;
+            for(let b = 1; b < 8; b++){
+                if ((p.bandWeights[b] ?? 0) > (p.bandWeights[domBand] ?? 0)) domBand = b;
+            }
+            const osc2 = ctx.createOscillator();
+            osc2.type = 'sine';
+            const f2 = Math.min(6000, this.bandHz(domBand) * p.placeScale * (1 + p.chronPolarity * 0.06));
+            osc2.frequency.setValueAtTime(f2, now);
+            osc2.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(6000, f2 * bend)), now + dur);
+            const mix2 = ctx.createGain();
+            mix2.gain.setValueAtTime(0.45, now);
+            osc1.connect(filt);
+            osc2.connect(mix2);
+            mix2.connect(filt);
+            filt.connect(env);
+            if (typeof ctx.createStereoPanner === 'function') {
+                const panner = ctx.createStereoPanner();
+                panner.pan.setValueAtTime(params.pan, now);
+                env.connect(panner);
+                panner.connect(outDest);
+            } else {
+                env.connect(outDest);
+            }
+            osc1.start(now);
+            osc2.start(now);
+            osc1.stop(now + dur + 0.03);
+            osc2.stop(now + dur + 0.03);
+        }
     }
     analyzeWordSpectrum(rawToken) {
-        const { words, elastic } = splitTokenAndElastic(rawToken);
+        const { words } = splitTokenAndElastic(rawToken);
         const activeWords = words.length > 0 ? words : [
             'A'
         ];
@@ -5009,14 +5365,11 @@ class Layer0AudioSynth {
         let placeSum = 0;
         for(let wIdx = 0; wIdx < activeWords.length; wIdx++){
             const w = activeWords[wIdx];
-            const wordWeight = wIdx === 0 ? 1.0 : 0.82;
             for(let i = 0; i < w.length; i++){
                 const val = Math.max(0, Math.min(25, w.charCodeAt(i) - 65));
-                const oct = val & 7;
-                const place8 = val >>> 3;
-                counts[oct] += wordWeight;
-                placeSum += place8 * wordWeight;
-                total += wordWeight;
+                counts[val & 7]++;
+                placeSum += val >>> 3;
+                total++;
                 if (i > 0) {
                     const prev = Math.max(0, Math.min(25, w.charCodeAt(i - 1) - 65));
                     slope += Math.sign(val - prev);
@@ -5027,121 +5380,35 @@ class Layer0AudioSynth {
         let centroid = 0;
         for(let b = 0; b < 8; b++)centroid += b * weights[b];
         const avgPlace = total > 0 ? placeSum / total : 0;
-        const placeScale = Math.pow(1.42, avgPlace);
         return {
             weights,
             slope,
             centroid,
-            wordCount: activeWords.length,
-            placeScale,
-            elasticOct: elastic ? elastic.oct : null
+            placeScale: Math.pow(1.26, avgPlace)
         };
     }
-    steerContinuousChirp(ctx, rawToken, glideSec) {
-        const { weights, slope, centroid, wordCount, placeScale, elasticOct } = this.analyzeWordSpectrum(rawToken);
+    playShortPdmBurst(ctx, scanline) {
         const now = ctx.currentTime;
-        const bendRatio = Math.pow(2, Math.max(-0.42, Math.min(0.42, slope * 0.11)));
-        for(let b = 0; b < 8; b++){
-            const osc = this.voiceOscs[b];
-            const gain = this.voiceGains[b];
-            if (!osc || !gain) continue;
-            const w = weights[b];
-            const targetAmp = w > 0.01 ? 0.025 + w * 0.16 : 0.0001;
-            const baseF = this.bandHz(b) * placeScale * (wordCount >= 2 && (b & 1) === 1 ? 1.005 : 1.0);
-            const targetF = Math.max(70, Math.min(2800, baseF * bendRatio));
-            gain.gain.cancelScheduledValues(now);
-            gain.gain.setTargetAtTime(targetAmp, now, 0.24);
-            osc.frequency.cancelScheduledValues(now);
-            osc.frequency.setValueAtTime(Math.max(60, osc.frequency.value), now);
-            osc.frequency.exponentialRampToValueAtTime(targetF, now + glideSec);
-        }
-        if (this.formantFilter) {
-            const cutoff = 380 + centroid * 240 + (slope > 0 ? 320 : slope < 0 ? -120 : 0);
-            this.formantFilter.frequency.cancelScheduledValues(now);
-            this.formantFilter.frequency.setTargetAtTime(Math.max(240, Math.min(3400, cutoff)), now, 0.3);
-        }
-        if (this.droneOsc && this.droneGain) {
-            if (elasticOct !== null) {
-                this.droneOsc.frequency.setTargetAtTime(this.bandHz(elasticOct) * 0.5, now, 0.35);
-                this.droneGain.gain.setTargetAtTime(0.06, now, 0.35);
-            } else {
-                this.droneGain.gain.setTargetAtTime(0.0001, now, 0.35);
-            }
-        }
-    }
-    playOneShotFluidChirp(ctx, rawToken) {
-        const { words, elastic } = splitTokenAndElastic(rawToken);
-        const activeWords = words.length > 0 ? words : [
-            'A'
-        ];
-        const now = ctx.currentTime;
-        const phraseDur = Math.min(2.0, 0.95 + (activeWords.length - 1) * 0.45);
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'lowpass';
-        filter.Q.setValueAtTime(3.0, now);
-        filter.frequency.setValueAtTime(520, now);
-        filter.frequency.exponentialRampToValueAtTime(1900, now + phraseDur * 0.55);
-        filter.frequency.exponentialRampToValueAtTime(640, now + phraseDur);
-        filter.connect(ctx.destination);
-        const stages = activeWords.map((w)=>this.analyzeWordSpectrum(w));
-        for(let b = 0; b < 8; b++){
-            let maxW = 0;
-            for (const st of stages)if (st.weights[b] > maxW) maxW = st.weights[b];
-            if (maxW < 0.01) continue;
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = b < 4 ? 'sine' : 'triangle';
-            const segDur = phraseDur / stages.length;
-            const fStart = this.bandHz(b);
-            osc.frequency.setValueAtTime(fStart, now);
-            gain.gain.setValueAtTime(0.0008, now);
-            stages.forEach((st, idx)=>{
-                const tMid = now + idx * segDur + segDur * 0.5;
-                const tEnd = now + (idx + 1) * segDur;
-                const bend = Math.pow(2, Math.max(-0.42, Math.min(0.42, st.slope * 0.12)));
-                const targetF = Math.max(70, Math.min(2400, this.bandHz(b) * bend));
-                const amp = Math.max(0.001, st.weights[b] * 0.14);
-                osc.frequency.exponentialRampToValueAtTime(targetF, tEnd);
-                gain.gain.linearRampToValueAtTime(amp, tMid);
-            });
-            gain.gain.exponentialRampToValueAtTime(0.0008, now + phraseDur);
-            osc.connect(gain);
-            gain.connect(filter);
-            osc.start(now);
-            osc.stop(now + phraseDur + 0.04);
-        }
-        if (elastic) {
-            const dOsc = ctx.createOscillator();
-            const dGain = ctx.createGain();
-            dOsc.type = 'sine';
-            dOsc.frequency.setValueAtTime(this.bandHz(elastic.oct) * 0.5, now);
-            dGain.gain.setValueAtTime(0.0008, now);
-            dGain.gain.linearRampToValueAtTime(0.055, now + 0.18);
-            dGain.gain.exponentialRampToValueAtTime(0.0008, now + phraseDur);
-            dOsc.connect(dGain);
-            dGain.connect(filter);
-            dOsc.start(now);
-            dOsc.stop(now + phraseDur + 0.04);
-        }
-    }
-    playFluidPDM(ctx, scanline) {
-        const repeats = 96;
-        const len = scanline.length * repeats;
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const ch = buf.getChannelData(0);
-        let lp = 0;
-        const alpha = 0.12;
-        for(let r = 0; r < repeats; r++){
-            const env = Math.sin(r / repeats * Math.PI);
-            for(let i = 0; i < scanline.length; i++){
-                lp += alpha * (scanline[i] - lp);
-                ch[r * scanline.length + i] = lp * 0.16 * env;
-            }
+        const dur = 0.22;
+        const sampleRate = ctx.sampleRate;
+        const length = Math.max(256, Math.floor(sampleRate * dur));
+        const buffer = ctx.createBuffer(1, length, sampleRate);
+        const data = buffer.getChannelData(0);
+        const stepSamples = Math.max(1, Math.round(sampleRate / Math.max(880, this.carrierHz * 4)));
+        for(let i = 0; i < length; i++){
+            const env = Math.sin(Math.PI * i / length);
+            const bitIdx = Math.floor(i / stepSamples) % scanline.length;
+            data[i] = scanline[bitIdx] * 0.18 * env;
         }
         const src = ctx.createBufferSource();
-        src.buffer = buf;
-        src.connect(ctx.destination);
-        src.start();
+        src.buffer = buffer;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.setValueAtTime(this.carrierHz * 2, now);
+        filt.Q.setValueAtTime(2.0, now);
+        src.connect(filt);
+        filt.connect(this.compressor ?? ctx.destination);
+        src.start(now);
     }
 }
 // --- src/pipeline.ts ---
@@ -5513,6 +5780,8 @@ class SoundToWordPipeline {
     ctx = null;
     analyser = null;
     silentSink = null;
+    fileDirectGain = null;
+    fileDirectEnabled = true;
     fftBuf = null;
     timeBuf = null;
     micStream = null;
@@ -5537,6 +5806,25 @@ class SoundToWordPipeline {
         0.18,
         0.07
     ]);
+    onLiveSourceChange = null;
+    attachAudioContext(sharedCtx) {
+        if (this.ctx === sharedCtx) return;
+        if (!this.ctx) {
+            this.ctx = sharedCtx;
+        }
+    }
+    getAudioContext() {
+        return this.ctx;
+    }
+    getLiveAudioSource() {
+        return this.activeSource;
+    }
+    setFileDirectMonitor(directOn) {
+        this.fileDirectEnabled = directOn;
+        if (this.fileDirectGain && this.ctx) {
+            this.fileDirectGain.gain.setTargetAtTime(directOn ? 1.0 : 0.0, this.ctx.currentTime, 0.03);
+        }
+    }
     ensureAnalyser() {
         if (!this.ctx) {
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -5570,6 +5858,12 @@ class SoundToWordPipeline {
             } catch  {}
             this.activeSource = null;
         }
+        if (this.fileDirectGain) {
+            try {
+                this.fileDirectGain.disconnect();
+            } catch  {}
+            this.fileDirectGain = null;
+        }
         if (this.micStream) {
             this.micStream.getTracks().forEach((t)=>t.stop());
             this.micStream = null;
@@ -5584,6 +5878,7 @@ class SoundToWordPipeline {
         }
         this.lastRms = 0;
         this.micSignalDetected = false;
+        this.onLiveSourceChange?.(null, this.ctx, 'manual');
     }
     async startMic() {
         this.stopLiveInput();
@@ -5602,7 +5897,7 @@ class SoundToWordPipeline {
             try {
                 stream = await navigator.mediaDevices.getUserMedia({
                     audio: {
-                        echoCancellation: false,
+                        echoCancellation: true,
                         noiseSuppression: false,
                         autoGainControl: true
                     }
@@ -5622,6 +5917,7 @@ class SoundToWordPipeline {
             this.activeSource = src;
             this.mode = 'mic';
             this.prevRatios = null;
+            this.onLiveSourceChange?.(src, ctx, 'mic');
             const track = stream.getAudioTracks()[0];
             if (track) {
                 track.addEventListener('ended', ()=>{
@@ -5655,13 +5951,18 @@ class SoundToWordPipeline {
             audioEl.crossOrigin = 'anonymous';
             const src = ctx.createMediaElementSource(audioEl);
             src.connect(analyser);
-            src.connect(ctx.destination);
+            const directGain = ctx.createGain();
+            directGain.gain.value = this.fileDirectEnabled ? 1.0 : 0.0;
+            src.connect(directGain);
+            directGain.connect(ctx.destination);
+            this.fileDirectGain = directGain;
             await audioEl.play();
             this.fileObjectUrl = url;
             this.fileEl = audioEl;
             this.activeSource = src;
             this.mode = 'file';
             this.prevRatios = null;
+            this.onLiveSourceChange?.(src, ctx, 'file');
             return true;
         } catch  {
             return false;
@@ -7180,9 +7481,9 @@ function mountWaveCpuV2(root) {
                 <span title="Symbol Budget (3..64 letters)">SYM</span>
                 <input id="filterBudgetSlider" type="range" min="3" max="64" value="16" />
                 <span id="filterBudgetVal" class="badge-tag">16</span>
-                <span title="Carrier Frequency Lens">Hz</span>
-                <input id="carrierSlider" type="range" min="110" max="440" step="10" value="220" style="max-width:110px;" />
-                <span id="carrierVal" class="badge-tag">220</span>
+                <span title="Raised Base Pitch (220..880 Hz)">Hz</span>
+                <input id="carrierSlider" type="range" min="220" max="880" step="10" value="440" style="max-width:110px;" />
+                <span id="carrierVal" class="badge-tag">440 Hz</span>
               </div>
               <div class="field-row">
                 <input id="worldStringInput" class="retro-input" type="text" value="ABC CBA A.3" spellcheck="false" autocomplete="off" aria-label="World wave string" />
@@ -7191,7 +7492,7 @@ function mountWaveCpuV2(root) {
                 <button id="swapPhaseBtn" type="button" class="retro-btn icon-only is-blue" title="Swap Word Phase">${ICO.swap}</button>
                 <button id="flipPolarityBtn" type="button" class="retro-btn icon-only is-red" title="Flip Polarity">${ICO.flip}</button>
                 <button id="autoSongBtn" type="button" class="retro-btn icon-only" title="Auto-Cycle Waveforms">${ICO.cycle}</button>
-                <button id="hearMotorBtn" type="button" class="retro-btn icon-only is-green" title="Play Motor Chirp">${ICO.soundOn}</button>
+                <button id="hearMotorBtn" type="button" class="retro-btn icon-only is-green" title="Fire Per-Motor Resonance Burst">${ICO.soundOn}</button>
                 <button id="layoutCircleBtn" type="button" class="retro-btn icon-only is-black" title="Circle Ring Ports">${ICO.circle}</button>
                 <button id="layoutStraightBtn" type="button" class="retro-btn icon-only" title="Straight Bar Ports">${ICO.bar}</button>
               </div>
@@ -7203,9 +7504,10 @@ function mountWaveCpuV2(root) {
               </div>
               <hr class="divider" />
               <div class="btn-row">
-                <select id="synthModeSelect" class="retro-select" aria-label="Synth mode">
-                  <option value="harmonic" selected>CHIRP</option>
-                  <option value="pdm">1-BIT PDM</option>
+                <select id="synthModeSelect" class="retro-select" aria-label="Burst audio mode">
+                  <option value="resonance" selected>LIVE RESONANCE BURST</option>
+                  <option value="harmonic">HARMONIC BURST</option>
+                  <option value="pdm">1-BIT PDM BURST</option>
                 </select>
                 <select id="geomSelect" class="retro-select" aria-label="Board geometry">
                   <option value="radial" selected>RADIAL</option>
@@ -7219,9 +7521,12 @@ function mountWaveCpuV2(root) {
                 </select>
               </div>
               <div class="slider-row">
-                <span title="Tick Rate">Hz</span>
+                <span title="Tick Rate">TICK</span>
                 <input id="speedSlider" type="range" min="1" max="30" value="10" />
                 <span id="speedVal" class="badge-tag">10 Hz</span>
+                <span title="Live Resonance Wet Mix">WET</span>
+                <input id="wetMixSlider" type="range" min="0" max="100" value="85" style="max-width:95px;" />
+                <span id="wetMixVal" class="badge-tag">85%</span>
               </div>
               <div class="mono-box">
                 <div class="trace-row">
@@ -7236,7 +7541,12 @@ function mountWaveCpuV2(root) {
                   <span id="speakDeepBadge" class="badge-tag badge-b">z0</span>
                   <strong id="speakDeepWord">A</strong>
                 </div>
+                <div class="trace-row">
+                  <span id="speakChronBadge" class="badge-tag badge-k">CHRON</span>
+                  <strong id="speakChronDetail">SEARCH · L0% · B0%</strong>
+                </div>
               </div>
+              <div id="motorResStrip" class="motor-fire-grid" aria-label="Per-motor resonance profiles M0 to M7"></div>
             </div>
           </div>
           <div class="org-window">
@@ -7329,6 +7639,7 @@ function mountWaveCpuV2(root) {
               </div>
               <div class="cascade-strip" id="errorCascadeStrip">
                 <span>CASCADE: <b id="errCascadeVal">--</b></span>
+                <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
@@ -7460,6 +7771,10 @@ function mountWaveCpuV2(root) {
     const pipeline = new SoundToWordPipeline();
     const rosetta = new RosettaStoneDecoder();
     const pwa = new LocalPWAController();
+    pipeline.onLiveSourceChange = (src, ctx)=>{
+        audio.connectLiveInput(src, ctx);
+        pipeline.setFileDirectMonitor(!audio.enabled);
+    };
     let activePage = 'world';
     let running = true;
     let autoSong = false;
@@ -7562,9 +7877,9 @@ function mountWaveCpuV2(root) {
             board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
             lastMetrics = board.computeError();
             rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
-            if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+            if (triggerAudio && audio.enabled && lastStats.motorFiredMask !== 0) {
                 const scanline = audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
-                audio.trigger(lastStats.motorWord, scanline, false);
+                audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scanline, false);
             }
             drawActivePage();
             updateUI();
@@ -7595,9 +7910,9 @@ function mountWaveCpuV2(root) {
             internalMetrics = board.synthesizeInternalWorld(internalSnap.layers, internalFusionMode, phaseDrift);
         }
         rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
-        if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+        if (triggerAudio && audio.enabled && lastStats.motorFiredMask !== 0) {
             const scanline = audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
-            audio.trigger(lastStats.motorWord, scanline, false);
+            audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scanline, false);
         }
         drawActivePage();
         updateUI();
@@ -7945,6 +8260,34 @@ function mountWaveCpuV2(root) {
             const deepZ = lastStats.deepestZ;
             root.querySelector('#speakDeepBadge').textContent = `z${deepZ > 0 ? `+${deepZ}` : deepZ}`;
             root.querySelector('#speakDeepWord').textContent = lastStats.deepestWord;
+            const ch = lastStats.chron;
+            const chronBadge = root.querySelector('#speakChronBadge');
+            const chronDetail = root.querySelector('#speakChronDetail');
+            if (chronBadge && chronDetail) {
+                chronBadge.textContent = ch.regime;
+                chronBadge.className = ch.regime === 'OPPONENT_BEAT' ? 'badge-tag badge-r' : ch.regime === 'FAINT_OVERLAP' ? 'badge-tag badge-g' : ch.regime === 'CONTRAST' ? 'badge-tag badge-b' : 'badge-tag badge-k';
+                const polSign = ch.polarity >= 0 ? '+' : '';
+                chronDetail.textContent = `LOCK ${Math.round(ch.lockRatio * 100)}% · BEAT ${Math.round(ch.beatRate * 100)}% · POL ${polSign}${Math.round(ch.polarity * 100)}%`;
+            }
+            const resStrip = root.querySelector('#motorResStrip');
+            if (resStrip) {
+                resStrip.innerHTML = internalSnap.motorProfiles.map((mp)=>{
+                    const rp = computeMotorResonatorParams(mp, audio.carrierHz);
+                    const pct = Math.min(100, Math.round(mp.charge * 100));
+                    return `
+            <div class="motor-cell ${mp.fired ? 'is-fired' : ''}" title="M${mp.index} Resonance: ${Math.round(rp.freqHz)} Hz · Q=${rp.q.toFixed(1)} · Word: ${mp.word}">
+              <div class="motor-cell-head">
+                <span>M${mp.index}</span>
+                <span style="color:${mp.fired ? '#00B800' : '#000'}">${Math.round(rp.freqHz)}Hz</span>
+              </div>
+              <div class="motor-charge-track">
+                <div class="motor-charge-fill" style="width:${mp.fired ? 100 : pct}%;"></div>
+              </div>
+              <div class="motor-cell-word">Q${rp.q.toFixed(1)} · ${mp.word || 'A'}</div>
+            </div>
+          `;
+                }).join('');
+            }
             const entries = rosetta.getTopEntries(8);
             const tbody = root.querySelector('#rosettaBody');
             if (entries.length > 0) {
@@ -7985,6 +8328,10 @@ function mountWaveCpuV2(root) {
             const errCascadeEl = root.querySelector('#errCascadeVal');
             if (errCascadeEl) {
                 errCascadeEl.textContent = `L0 ${Math.round(lastStats.layer0Surprise * 100)}% → ±64 ${Math.round(lastStats.cascadeSurprise * 100)}%`;
+                const errChronEl = root.querySelector('#errChronVal');
+                if (errChronEl) {
+                    errChronEl.textContent = `${lastStats.chron.regime} (L${Math.round(lastStats.chron.lockRatio * 100)}% B${Math.round(lastStats.chron.beatRate * 100)}%)`;
+                }
                 root.querySelector('#errDopa').textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
                 root.querySelector('#errAdren').textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
                 root.querySelector('#errCort').textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
@@ -8177,12 +8524,23 @@ function mountWaveCpuV2(root) {
         playPauseBtn.className = running ? 'retro-btn icon-only is-green' : 'retro-btn icon-only is-red';
     });
     soundToggleBtn.addEventListener('click', ()=>{
+        const existingPipeCtx = pipeline.getAudioContext();
+        if (existingPipeCtx) {
+            audio.attachContext(existingPipeCtx);
+        }
         audio.setEnabled(!audio.enabled);
+        const sharedCtx = audio.getAudioContext();
+        if (sharedCtx) {
+            pipeline.attachAudioContext(sharedCtx);
+            const liveSrc = pipeline.getLiveAudioSource();
+            if (liveSrc) audio.connectLiveInput(liveSrc, sharedCtx);
+        }
+        pipeline.setFileDirectMonitor(!audio.enabled);
         soundToggleBtn.innerHTML = audio.enabled ? ICO.soundOn : ICO.soundOff;
         soundToggleBtn.className = audio.enabled ? 'retro-btn icon-only is-blue' : 'retro-btn icon-only';
         if (audio.enabled) {
             const scan = audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
-            audio.trigger(lastStats.motorWord, scan, true);
+            audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scan, true);
         }
     });
     root.querySelectorAll('.board-mode-btn').forEach((btn)=>{
@@ -8584,6 +8942,8 @@ function mountWaveCpuV2(root) {
             drawActivePage();
             updateUI();
         } else {
+            const existingCtx = audio.getAudioContext();
+            if (existingCtx) pipeline.attachAudioContext(existingCtx);
             probeRow.style.display = 'none';
             setActivePipePill('mic');
             const { ok } = await pipeline.startMic();
@@ -8609,6 +8969,8 @@ function mountWaveCpuV2(root) {
                 setActivePipePill('probe');
                 stepSimulation(false);
             } else if (src === 'mic') {
+                const existingCtx = audio.getAudioContext();
+                if (existingCtx) pipeline.attachAudioContext(existingCtx);
                 probeRow.style.display = 'none';
                 setActivePipePill('mic');
                 const { ok } = await pipeline.startMic();
@@ -8638,10 +9000,21 @@ function mountWaveCpuV2(root) {
         const hz = parseInt(carrierSlider.value, 10);
         audio.carrierHz = hz;
         root.querySelector('#carrierVal').textContent = `${hz} Hz`;
+        updateUI();
     });
+    const wetMixSlider = root.querySelector('#wetMixSlider');
+    if (wetMixSlider) {
+        wetMixSlider.addEventListener('input', ()=>{
+            const pct = parseInt(wetMixSlider.value, 10);
+            audio.wetMix = pct / 100;
+            root.querySelector('#wetMixVal').textContent = `${pct}%`;
+        });
+    }
     audioFileInput.addEventListener('change', async ()=>{
         const file = audioFileInput.files?.[0];
         if (!file) return;
+        const existingCtx = audio.getAudioContext();
+        if (existingCtx) pipeline.attachAudioContext(existingCtx);
         const ok = await pipeline.startAudioFile(file);
         if (ok) {
             probeRow.style.display = 'none';
@@ -8676,7 +9049,7 @@ function mountWaveCpuV2(root) {
     });
     root.querySelector('#hearMotorBtn').addEventListener('click', ()=>{
         const scan = audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
-        audio.trigger(lastStats.motorWord, scan, true);
+        audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scan, true);
     });
     root.querySelectorAll('.preset-chip').forEach((btn)=>{
         btn.addEventListener('click', ()=>{

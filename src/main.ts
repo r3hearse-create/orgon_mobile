@@ -1,7 +1,7 @@
 // WAVE·CPU v2 — 5-Page Organic Minimalist x Old Internet PWA Controller
 // Pages: WORLD (WebGL2 Canopy), MIND (Unified Internal World Bit-Board & Moiré Barcode Gallery), SPEAK (Sound & Mic), ERROR (Telemetry), LAB (Microscope & PWA)
 
-import { Layer0AudioSynth, type SynthMode } from './audio.ts';
+import { Layer0AudioSynth, computeMotorResonatorParams, type SynthMode } from './audio.ts';
 import {
   BitBoardEngine,
   type AluOp,
@@ -465,9 +465,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <span title="Symbol Budget (3..64 letters)">SYM</span>
                 <input id="filterBudgetSlider" type="range" min="3" max="64" value="16" />
                 <span id="filterBudgetVal" class="badge-tag">16</span>
-                <span title="Carrier Frequency Lens">Hz</span>
-                <input id="carrierSlider" type="range" min="110" max="440" step="10" value="220" style="max-width:110px;" />
-                <span id="carrierVal" class="badge-tag">220</span>
+                <span title="Raised Base Pitch (220..880 Hz)">Hz</span>
+                <input id="carrierSlider" type="range" min="220" max="880" step="10" value="440" style="max-width:110px;" />
+                <span id="carrierVal" class="badge-tag">440 Hz</span>
               </div>
 
               <div class="field-row">
@@ -478,7 +478,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <button id="swapPhaseBtn" type="button" class="retro-btn icon-only is-blue" title="Swap Word Phase">${ICO.swap}</button>
                 <button id="flipPolarityBtn" type="button" class="retro-btn icon-only is-red" title="Flip Polarity">${ICO.flip}</button>
                 <button id="autoSongBtn" type="button" class="retro-btn icon-only" title="Auto-Cycle Waveforms">${ICO.cycle}</button>
-                <button id="hearMotorBtn" type="button" class="retro-btn icon-only is-green" title="Play Motor Chirp">${ICO.soundOn}</button>
+                <button id="hearMotorBtn" type="button" class="retro-btn icon-only is-green" title="Fire Per-Motor Resonance Burst">${ICO.soundOn}</button>
                 <button id="layoutCircleBtn" type="button" class="retro-btn icon-only is-black" title="Circle Ring Ports">${ICO.circle}</button>
                 <button id="layoutStraightBtn" type="button" class="retro-btn icon-only" title="Straight Bar Ports">${ICO.bar}</button>
               </div>
@@ -493,9 +493,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               <hr class="divider" />
 
               <div class="btn-row">
-                <select id="synthModeSelect" class="retro-select" aria-label="Synth mode">
-                  <option value="harmonic" selected>CHIRP</option>
-                  <option value="pdm">1-BIT PDM</option>
+                <select id="synthModeSelect" class="retro-select" aria-label="Burst audio mode">
+                  <option value="resonance" selected>LIVE RESONANCE BURST</option>
+                  <option value="harmonic">HARMONIC BURST</option>
+                  <option value="pdm">1-BIT PDM BURST</option>
                 </select>
                 <select id="geomSelect" class="retro-select" aria-label="Board geometry">
                   <option value="radial" selected>RADIAL</option>
@@ -510,9 +511,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               </div>
 
               <div class="slider-row">
-                <span title="Tick Rate">Hz</span>
+                <span title="Tick Rate">TICK</span>
                 <input id="speedSlider" type="range" min="1" max="30" value="10" />
                 <span id="speedVal" class="badge-tag">10 Hz</span>
+                <span title="Live Resonance Wet Mix">WET</span>
+                <input id="wetMixSlider" type="range" min="0" max="100" value="85" style="max-width:95px;" />
+                <span id="wetMixVal" class="badge-tag">85%</span>
               </div>
 
               <div class="mono-box">
@@ -528,7 +532,13 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                   <span id="speakDeepBadge" class="badge-tag badge-b">z0</span>
                   <strong id="speakDeepWord">A</strong>
                 </div>
+                <div class="trace-row">
+                  <span id="speakChronBadge" class="badge-tag badge-k">CHRON</span>
+                  <strong id="speakChronDetail">SEARCH · L0% · B0%</strong>
+                </div>
               </div>
+
+              <div id="motorResStrip" class="motor-fire-grid" aria-label="Per-motor resonance profiles M0 to M7"></div>
             </div>
           </div>
 
@@ -626,6 +636,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
               <div class="cascade-strip" id="errorCascadeStrip">
                 <span>CASCADE: <b id="errCascadeVal">--</b></span>
+                <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
@@ -768,6 +779,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const rosetta = new RosettaStoneDecoder();
   const pwa = new LocalPWAController();
 
+  // Route live incoming audio (Mic or Audio File) straight into ORGON's 8-Motor Parallel Resonance Burst Bank!
+  pipeline.onLiveSourceChange = (src, ctx) => {
+    audio.connectLiveInput(src, ctx);
+    pipeline.setFileDirectMonitor(!audio.enabled);
+  };
+
   // State
   let activePage: PageId = 'world';
   let running = true;
@@ -877,12 +894,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
       lastMetrics = board.computeError();
       rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
-      if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+      if (triggerAudio && audio.enabled && lastStats.motorFiredMask !== 0) {
         const scanline =
           audio.mode === 'pdm'
             ? board.extractScanlinePDM(board.motor, board.height >> 1)
             : undefined;
-        audio.trigger(lastStats.motorWord, scanline, false);
+        audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scanline, false);
       }
       drawActivePage();
       updateUI();
@@ -930,13 +947,13 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     // 5. Record in Rosetta Stone
     rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
 
-    // 6. Optional Web Audio Layer-0 fluid continuous chirp synth — triggered by Motor Port FIRE!
-    if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+    // 6. Discrete Per-Motor Resonance Bursts (sculpting live incoming audio or 440Hz polyphonic motor bursts!)
+    if (triggerAudio && audio.enabled && lastStats.motorFiredMask !== 0) {
       const scanline =
         audio.mode === 'pdm'
           ? board.extractScanlinePDM(board.motor, board.height >> 1)
           : undefined;
-      audio.trigger(lastStats.motorWord, scanline, false);
+      audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scanline, false);
     }
 
     drawActivePage();
@@ -1347,6 +1364,45 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         `z${deepZ > 0 ? `+${deepZ}` : deepZ}`;
       (root.querySelector('#speakDeepWord') as HTMLElement).textContent = lastStats.deepestWord;
 
+      const ch = lastStats.chron;
+      const chronBadge = root.querySelector('#speakChronBadge') as HTMLElement | null;
+      const chronDetail = root.querySelector('#speakChronDetail') as HTMLElement | null;
+      if (chronBadge && chronDetail) {
+        chronBadge.textContent = ch.regime;
+        chronBadge.className =
+          ch.regime === 'OPPONENT_BEAT'
+            ? 'badge-tag badge-r'
+            : ch.regime === 'FAINT_OVERLAP'
+              ? 'badge-tag badge-g'
+              : ch.regime === 'CONTRAST'
+                ? 'badge-tag badge-b'
+                : 'badge-tag badge-k';
+        const polSign = ch.polarity >= 0 ? '+' : '';
+        chronDetail.textContent = `LOCK ${Math.round(ch.lockRatio * 100)}% · BEAT ${Math.round(ch.beatRate * 100)}% · POL ${polSign}${Math.round(ch.polarity * 100)}%`;
+      }
+
+      const resStrip = root.querySelector('#motorResStrip') as HTMLElement | null;
+      if (resStrip) {
+        resStrip.innerHTML = internalSnap.motorProfiles
+          .map((mp) => {
+            const rp = computeMotorResonatorParams(mp, audio.carrierHz);
+            const pct = Math.min(100, Math.round(mp.charge * 100));
+            return `
+            <div class="motor-cell ${mp.fired ? 'is-fired' : ''}" title="M${mp.index} Resonance: ${Math.round(rp.freqHz)} Hz · Q=${rp.q.toFixed(1)} · Word: ${mp.word}">
+              <div class="motor-cell-head">
+                <span>M${mp.index}</span>
+                <span style="color:${mp.fired ? '#00B800' : '#000'}">${Math.round(rp.freqHz)}Hz</span>
+              </div>
+              <div class="motor-charge-track">
+                <div class="motor-charge-fill" style="width:${mp.fired ? 100 : pct}%;"></div>
+              </div>
+              <div class="motor-cell-word">Q${rp.q.toFixed(1)} · ${mp.word || 'A'}</div>
+            </div>
+          `;
+          })
+          .join('');
+      }
+
       const entries = rosetta.getTopEntries(8);
       const tbody = root.querySelector('#rosettaBody') as HTMLElement;
       if (entries.length > 0) {
@@ -1399,6 +1455,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const errCascadeEl = root.querySelector('#errCascadeVal') as HTMLElement | null;
       if (errCascadeEl) {
         errCascadeEl.textContent = `L0 ${Math.round(lastStats.layer0Surprise * 100)}% → ±64 ${Math.round(lastStats.cascadeSurprise * 100)}%`;
+        const errChronEl = root.querySelector('#errChronVal') as HTMLElement | null;
+        if (errChronEl) {
+          errChronEl.textContent = `${lastStats.chron.regime} (L${Math.round(lastStats.chron.lockRatio * 100)}% B${Math.round(lastStats.chron.beatRate * 100)}%)`;
+        }
         (root.querySelector('#errDopa') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
         (root.querySelector('#errAdren') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
         (root.querySelector('#errCort') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
@@ -1641,7 +1701,18 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   });
 
   soundToggleBtn.addEventListener('click', () => {
+    const existingPipeCtx = pipeline.getAudioContext();
+    if (existingPipeCtx) {
+      audio.attachContext(existingPipeCtx);
+    }
     audio.setEnabled(!audio.enabled);
+    const sharedCtx = audio.getAudioContext();
+    if (sharedCtx) {
+      pipeline.attachAudioContext(sharedCtx);
+      const liveSrc = pipeline.getLiveAudioSource();
+      if (liveSrc) audio.connectLiveInput(liveSrc, sharedCtx);
+    }
+    pipeline.setFileDirectMonitor(!audio.enabled);
     soundToggleBtn.innerHTML = audio.enabled ? ICO.soundOn : ICO.soundOff;
     soundToggleBtn.className = audio.enabled ? 'retro-btn icon-only is-blue' : 'retro-btn icon-only';
     if (audio.enabled) {
@@ -1649,7 +1720,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         audio.mode === 'pdm'
           ? board.extractScanlinePDM(board.motor, board.height >> 1)
           : undefined;
-      audio.trigger(lastStats.motorWord, scan, true);
+      audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scan, true);
     }
   });
 
@@ -2116,6 +2187,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       drawActivePage();
       updateUI();
     } else {
+      const existingCtx = audio.getAudioContext();
+      if (existingCtx) pipeline.attachAudioContext(existingCtx);
       probeRow.style.display = 'none';
       setActivePipePill('mic');
       const { ok } = await pipeline.startMic();
@@ -2142,6 +2215,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         setActivePipePill('probe');
         stepSimulation(false);
       } else if (src === 'mic') {
+        const existingCtx = audio.getAudioContext();
+        if (existingCtx) pipeline.attachAudioContext(existingCtx);
         // Hide wave probe dropdown immediately and attempt real microphone capture
         probeRow.style.display = 'none';
         setActivePipePill('mic');
@@ -2176,11 +2251,23 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     const hz = parseInt(carrierSlider.value, 10);
     audio.carrierHz = hz;
     (root.querySelector('#carrierVal') as HTMLElement).textContent = `${hz} Hz`;
+    updateUI();
   });
+
+  const wetMixSlider = root.querySelector('#wetMixSlider') as HTMLInputElement | null;
+  if (wetMixSlider) {
+    wetMixSlider.addEventListener('input', () => {
+      const pct = parseInt(wetMixSlider.value, 10);
+      audio.wetMix = pct / 100;
+      (root.querySelector('#wetMixVal') as HTMLElement).textContent = `${pct}%`;
+    });
+  }
 
   audioFileInput.addEventListener('change', async () => {
     const file = audioFileInput.files?.[0];
     if (!file) return;
+    const existingCtx = audio.getAudioContext();
+    if (existingCtx) pipeline.attachAudioContext(existingCtx);
     const ok = await pipeline.startAudioFile(file);
     if (ok) {
       probeRow.style.display = 'none';
@@ -2221,7 +2308,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   (root.querySelector('#hearMotorBtn') as HTMLButtonElement).addEventListener('click', () => {
     const scan =
       audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
-    audio.trigger(lastStats.motorWord, scan, true);
+    audio.triggerMotorBursts(internalSnap.motorProfiles, lastStats.chron, scan, true);
   });
 
   root.querySelectorAll('.preset-chip').forEach((btn) => {

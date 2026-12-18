@@ -955,3 +955,84 @@ test('Zero-Weight ML Pillar 5: Multi-Page Curiosity Foraging & Grounded User Pro
   );
 });
 
+test('Formalized Chron disambiguates opponent temporal beating vs steady settling and emits 8 per-motor resonance profiles', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1600,
+    growthPerTick: 4,
+    seed: 5511,
+  });
+
+  // 1. Steady same-axis stimulus settles cleanly in Chron (low beatRate, rising lockRatio)
+  let steadyStats = net.getStats();
+  for (let i = 0; i < 16; i++) {
+    steadyStats = net.step('ABCDEF');
+  }
+  assert.ok(
+    steadyStats.chron.lockRatio >= 0.5,
+    `Expected steady same-axis input to lock in Chron (lockRatio=${steadyStats.chron.lockRatio})`,
+  );
+  assert.ok(
+    steadyStats.chron.beatRate <= 0.25,
+    `Expected low Chron beatRate on steady input (beatRate=${steadyStats.chron.beatRate})`,
+  );
+
+  // 2. Alternating opposing polarity (ABCDEF <-> FEDCBA) triggers OPPONENT_BEAT regime with high beatRate!
+  let oppStats = steadyStats;
+  for (let i = 0; i < 10; i++) {
+    oppStats = net.step((i & 1) === 0 ? 'ABCDEF' : 'FEDCBA');
+  }
+  assert.equal(
+    oppStats.chron.regime,
+    'OPPONENT_BEAT',
+    `Expected alternating opposing wave to enter OPPONENT_BEAT (got ${oppStats.chron.regime}, beatRate=${oppStats.chron.beatRate})`,
+  );
+  assert.ok(
+    oppStats.chron.beatRate >= 0.375,
+    `Expected OPPONENT_BEAT beatRate >= 3/8 (got ${oppStats.chron.beatRate})`,
+  );
+
+  // 3. Every Motor Port (M0..M7) has its own independent Resonance Profile!
+  const profiles = net.getMotorResonanceProfiles();
+  assert.equal(profiles.length, 8);
+  for (let m = 0; m < 8; m++) {
+    assert.equal(profiles[m].index, m);
+    assert.equal(profiles[m].bandWeights.length, 8);
+    assert.ok(profiles[m].chronLock >= 0 && profiles[m].chronLock <= 1);
+    assert.ok(profiles[m].chronBeat >= 0 && profiles[m].chronBeat <= 1);
+    assert.ok(profiles[m].chronPolarity >= -1 && profiles[m].chronPolarity <= 1);
+  }
+});
+
+test('Raised 440Hz Burst Resonance Audio computes distinct per-motor resonator frequencies, Q, and burst durations', async () => {
+  const { Layer0AudioSynth, computeMotorResonatorParams } = await import('../src/audio.ts');
+
+  const synth = new Layer0AudioSynth();
+  assert.equal(synth.carrierHz, 440);
+  assert.equal(synth.mode, 'resonance');
+  assert.equal(synth.wetMix, 0.85);
+
+  const net = new WaveSoANetwork({
+    maxNodes: 4096,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 800,
+    growthPerTick: 2,
+    seed: 440,
+  });
+  for (let i = 0; i < 8; i++) net.step('ABC CBA');
+  const profiles = net.getMotorResonanceProfiles();
+  const params = profiles.map((p) => computeMotorResonatorParams(p, synth.carrierHz));
+
+  const uniqueFreqs = new Set(params.map((p) => Math.round(p.freqHz)));
+  assert.ok(uniqueFreqs.size >= 6, `Expected distinct resonator frequencies across M0..M7 (got ${uniqueFreqs.size})`);
+  for (const p of params) {
+    assert.ok(p.freqHz >= 200 && p.freqHz <= 5600, `Expected valid raised register freqHz (got ${p.freqHz})`);
+    assert.ok(p.q >= 1.8 && p.q <= 14.0, `Expected valid resonator Q (got ${p.q})`);
+    assert.ok(p.burstSec >= 0.14 && p.burstSec <= 0.32, `Expected crisp discrete burst duration (got ${p.burstSec})`);
+  }
+});
+
+

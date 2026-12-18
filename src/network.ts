@@ -62,6 +62,33 @@ export interface NeuromodulatorState {
   calm: number; // 0..1: homeostatic resonance stability
 }
 
+// Formalized Chron: temporal observer-observed trajectory resolving static contrast ambiguity
+// (same-axis faint overlap vs constructive +z contrast vs opponent -z temporal beating)
+export type ChronRegime = 'FAINT_OVERLAP' | 'CONTRAST' | 'OPPONENT_BEAT' | 'SEARCH';
+
+export interface ChronState {
+  lockRatio: number; // 0..1: dimensionless settling depth over 1 octave (fast lock = same-axis overlap)
+  beatRate: number; // 0..1: 8-tick rolling observer-observed polarity flip rate (high = opponent beat)
+  polarity: number; // -1..+1: directional contrast balance (+z constructive vs -z opponent inhibition)
+  settlingTicks: number; // consecutive ticks without observer-observed sign reversal
+  regime: ChronRegime;
+}
+
+export interface MotorResonanceProfile {
+  index: number;
+  terminalId: number;
+  word: string;
+  charge: number; // 0..1 normalized fire charge
+  fired: boolean;
+  bandWeights: number[]; // normalized 8-band relative ratios A..H for this motor's own resonance profile
+  centroid: number; // 0..7
+  slope: number; // -1..+1 normalized contour slope
+  placeScale: number; // positional base-8 octave register multiplier
+  chronLock: number; // 0..1 per-motor Chron settling lock -> resonator Q sharpness
+  chronBeat: number; // 0..1 per-motor Chron temporal beat -> resonator shimmer
+  chronPolarity: number; // -1..+1 per-motor observer-observed polarity -> harmonic tilt
+}
+
 export interface DepthProfileBin {
   z: number;
   speedStride: number;
@@ -108,12 +135,14 @@ export interface InternalWorldSnapshot {
   tick: number;
   layers: LayerContentState[];
   motorPorts: MotorPortState[];
+  motorProfiles: MotorResonanceProfile[];
   terminals: TerminalBarcodeState[];
   totalTerminals: number;
   firedMask: number;
   totalMotorFires: number;
   masterWordGroup: string;
   coherence: number;
+  chron: ChronState;
 }
 
 export interface NetworkStats {
@@ -137,6 +166,7 @@ export interface NetworkStats {
   residualPlusBits: number;
   residualMinusBits: number;
   chemicals: NeuromodulatorState;
+  chron: ChronState;
   memory: MemoryStats;
   motorWord: string;
   motorFiredMask: number;
@@ -260,6 +290,10 @@ export class WaveSoANetwork {
   readonly termLastHopTick: Uint32Array; // exact tick when last live signal arrived
   readonly termFireCharge: Uint16Array; // accumulated signal fire energy (triggers motor execution >= 64)
   readonly termFiredTick: Uint32Array; // exact tick when this terminal last fired its motor pulse
+  readonly termChronAge: Uint16Array; // Chron: consecutive non-flipping settling ticks
+  readonly termChronBeatBits: Uint8Array; // Chron: 8-tick rolling observer-observed flip shift register
+  readonly termChronPol: Int8Array; // Chron: -64..+64 fixed-point observer-observed contrast polarity
+  readonly termPrevMask: Uint32Array; // Chron: lingering prior observer state (observed becomes next observer!)
 
   // --- Structure-of-Arrays: Branches ---
   readonly brSrc: Uint32Array;
@@ -315,9 +349,16 @@ export class WaveSoANetwork {
   readonly inputPortIds: number[] = [];
   readonly motorPortIds: number[] = [];
 
-  // Zero-weight Content-Addressable Episodic Memory + Dimensionless Wave-Shape Neuromodulators
+  // Zero-weight Content-Addressable Episodic Memory + Neuromodulators + Formalized Chron
   readonly memory = new EpisodicWaveMemory();
   readonly chemicals: NeuromodulatorState = { dopamine: 0, adrenaline: 0, cortisol: 0, calm: 1 };
+  readonly chron: ChronState = {
+    lockRatio: 0,
+    beatRate: 0,
+    polarity: 0,
+    settlingTicks: 0,
+    regime: 'SEARCH',
+  };
   lastLayer0Surprise = 0.5;
   lastCascadeSurprise = 0.5;
   lastResidualPlusMask = 0;
@@ -330,6 +371,12 @@ export class WaveSoANetwork {
   private lastAvgSurprise = 0.5;
   private prevAvgSurprise = 0.5;
   private prevWorldSlope = 0;
+  private prevWorldMask = 0;
+  private prevWorldDf = 0;
+  private prevWorldDiff = 0;
+  private prevGlobalPol = 0;
+  private chronBeatBits = 0;
+  private chronSettlingTicks = 0;
   private slowLayerSig = 0;
   private lastChunkError: Float32Array | null = null;
   private depthTermCounts = new Uint32Array(LAYER_COUNT);
@@ -376,6 +423,10 @@ export class WaveSoANetwork {
     this.termLastHopTick = new Uint32Array(N);
     this.termFireCharge = new Uint16Array(N);
     this.termFiredTick = new Uint32Array(N);
+    this.termChronAge = new Uint16Array(N);
+    this.termChronBeatBits = new Uint8Array(N);
+    this.termChronPol = new Int8Array(N);
+    this.termPrevMask = new Uint32Array(N);
 
     this.depthBestTerm.fill(-1);
     this.depthBestErr.fill(255);
@@ -1027,6 +1078,9 @@ export class WaveSoANetwork {
         bId = this.brNextIn[bId];
       }
       this.commitWinningPrediction(mId);
+      const winBr = this.findWinnerBranch(mId);
+      const arrMask = winBr !== -1 ? this.brOutMask[winBr] : worldMask;
+      this.updateTerminalChron(mId, arrMask);
       this.termLastHopTick[mId] = stamp;
 
       // Axiom 7: Base-8 leaky integrate-and-fire trigger (7/8 retention, adrenaline-modulated threshold)
@@ -1162,6 +1216,8 @@ export class WaveSoANetwork {
     for (const tId of touchedTerminals) {
       this.resolveConvergentTerminal(tId);
       this.commitWinningPrediction(tId);
+      const tWin = this.findWinnerBranch(tId);
+      if (tWin !== -1) this.updateTerminalChron(tId, this.brOutMask[tWin]);
       this.termLastHopTick[tId] = stamp;
       const tz = this.termZ[tId];
       const tzIdx = depthToIdx(tz);
@@ -1219,7 +1275,9 @@ export class WaveSoANetwork {
     const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
     this.lastAvgSurprise = curAvg;
 
-    // 7. Update Dimensionless Wave-Shape Neuromodulators (Dopamine, Adrenaline, Cortisol, Calm)
+    // 7. Update Formalized Chron (observer-observed temporal trajectory) & Dimensionless Neuromodulators
+    this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
+
     const progress = Math.max(0, this.prevAvgSurprise - curAvg);
     const spike = Math.max(0, curAvg - this.prevAvgSurprise);
     this.prevAvgSurprise = curAvg;
@@ -1228,7 +1286,8 @@ export class WaveSoANetwork {
     const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
     this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
 
-    const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + (externalCortisol > 0.35 ? 0.375 : 0);
+    const rawAdren =
+      spike * 4 + (polarityFlip ? 0.5 : 0) + this.chron.beatRate * 0.25 + (externalCortisol > 0.35 ? 0.375 : 0);
     this.chemicals.adrenaline = clamp01(
       this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0),
     );
@@ -1260,6 +1319,97 @@ export class WaveSoANetwork {
     }
 
     return this.getStats();
+  }
+
+  /**
+   * Formalized Per-Terminal Chron: collapses Observer (lingering termPrevMask) and Observed (arrMask).
+   * Measures directional mutual inhibition, temporal beat rate (8-tick shift register), and settling age,
+   * then replaces observer with observed!
+   */
+  private updateTerminalChron(tId: number, arrMask: number): void {
+    const obsMask = this.termPrevMask[tId];
+    const ex = inhibit32(arrMask, obsMask);
+    const df = inhibit32(obsMask, arrMask);
+    const exBits = popcount32(ex);
+    const dfBits = popcount32(df);
+    const totalDiff = exBits + dfBits;
+
+    const instPol = totalDiff > 0 ? Math.round(((exBits - dfBits) / totalDiff) * OCTAVE_SQ) : 0;
+    const prevPol = this.termChronPol[tId];
+    const flipped = prevPol * instPol < 0 || (totalDiff >= OCTAVE && instPol === 0 && prevPol !== 0);
+
+    this.termChronBeatBits[tId] = (((this.termChronBeatBits[tId] << 1) | (flipped ? 1 : 0)) & 0xff) >>> 0;
+    if (flipped) {
+      this.termChronAge[tId] = 0;
+    } else if (totalDiff <= 2 || prevPol * instPol >= 0) {
+      const curAge = this.termChronAge[tId];
+      if (curAge < 65535) this.termChronAge[tId] = curAge + 1;
+    }
+
+    const smoothedPol = Math.round(prevPol * 0.625 + instPol * 0.375);
+    this.termChronPol[tId] = Math.max(-OCTAVE_SQ, Math.min(OCTAVE_SQ, smoothedPol));
+    // Collapse observer & observed: arriving state becomes the next observer!
+    this.termPrevMask[tId] = arrMask >>> 0;
+  }
+
+  /**
+   * Formalized Network Chron: disambiguates identical-contrast pairs via temporal settling,
+   * observer-observed mutual inhibition polarity, and opponent temporal beating.
+   */
+  private updateGlobalChron(
+    worldMask: number,
+    polarityFlip: boolean,
+    resPlusMask: number,
+    resMinusMask: number,
+  ): void {
+    const wEx = inhibit32(worldMask, this.prevWorldMask);
+    const wDf = inhibit32(this.prevWorldMask, worldMask);
+    const wDiff = popcount32((wEx | wDf) >>> 0);
+
+    const plusBits = popcount32(resPlusMask);
+    const minusBits = popcount32(resMinusMask);
+    const resTot = plusBits + minusBits;
+    const instPol = resTot > 0 ? (plusBits - minusBits) / resTot : 0;
+
+    // Opponent beat catches both contour polarity flips AND alternating mutual inhibition (Red <-> Green)!
+    const opponentReturn = this.prevWorldDiff > 0 && wDiff > 0 && (wEx & this.prevWorldDf) !== 0;
+    const polReversed = this.prevGlobalPol * instPol < -0.05;
+    const beatHit = this.tick > 1 && (polarityFlip || opponentReturn || polReversed);
+
+    this.chronBeatBits = (((this.chronBeatBits << 1) | (beatHit ? 1 : 0)) & 0xff) >>> 0;
+    const beatRate = popcount32(this.chronBeatBits) / OCTAVE;
+
+    if (beatHit) {
+      this.chronSettlingTicks = 0;
+    } else if (wDiff === 0 || this.lastCascadeSurprise <= 0.125) {
+      this.chronSettlingTicks = Math.min(65535, this.chronSettlingTicks + 1);
+    } else {
+      this.chronSettlingTicks = Math.max(0, this.chronSettlingTicks - 1);
+    }
+
+    const lockRatio = Math.min(1, this.chronSettlingTicks / OCTAVE);
+    const smoothedPol = this.chron.polarity * 0.625 + instPol * 0.375;
+
+    let regime: ChronRegime = 'SEARCH';
+    if (beatRate >= 3 / OCTAVE) {
+      regime = 'OPPONENT_BEAT';
+    } else if (lockRatio >= 0.5 && beatRate < 2 / OCTAVE && this.lastCascadeSurprise <= 0.25) {
+      regime = 'FAINT_OVERLAP';
+    } else if (beatRate < 3 / OCTAVE && (Math.abs(smoothedPol) >= 0.15 || this.lastLayer0Surprise > 0.25)) {
+      regime = 'CONTRAST';
+    }
+
+    this.chron.lockRatio = lockRatio;
+    this.chron.beatRate = beatRate;
+    this.chron.polarity = Math.max(-1, Math.min(1, smoothedPol));
+    this.chron.settlingTicks = this.chronSettlingTicks;
+    this.chron.regime = regime;
+
+    // Collapse observer & observed: current World becomes the lingering observer for t+1!
+    this.prevWorldMask = worldMask >>> 0;
+    this.prevWorldDf = wDf >>> 0;
+    this.prevWorldDiff = wDiff;
+    this.prevGlobalPol = instPol;
   }
 
   private findWinnerBranch(tId: number): number {
@@ -1838,17 +1988,88 @@ export class WaveSoANetwork {
       });
     }
 
+    const motorProfiles = this.getMotorResonanceProfiles();
+
     return {
       tick: this.tick,
       layers,
       motorPorts,
+      motorProfiles,
       terminals,
       totalTerminals: this.termCount,
       firedMask: this.motorFiredMask,
       totalMotorFires: this.totalMotorFires,
       masterWordGroup: masterWords.length > 0 ? masterWords.join(' ') : this.lastMotorWord || 'A',
       coherence: cohN > 0 ? cohSum / cohN : 0,
+      chron: {
+        lockRatio: this.chron.lockRatio,
+        beatRate: this.chron.beatRate,
+        polarity: this.chron.polarity,
+        settlingTicks: this.chron.settlingTicks,
+        regime: this.chron.regime,
+      },
     };
+  }
+
+  /**
+   * Compute an independent Resonance Profile for EVERY Motor Port (M0..M7) from its own live word-group,
+   * fire accumulator, and per-motor Chron state (lock, beat, observer-observed polarity).
+   */
+  getMotorResonanceProfiles(): MotorResonanceProfile[] {
+    const profiles: MotorResonanceProfile[] = [];
+    for (let i = 0; i < this.motorPortIds.length; i++) {
+      const mid = this.motorPortIds[i];
+      const off = mid * WORD_STRIDE;
+      const len = Math.max(1, Math.min(WORD_STRIDE, this.termArrLen[mid]));
+      const counts = [0, 0, 0, 0, 0, 0, 0, 0];
+      let total = 0;
+      let placeSum = 0;
+      let slopeRaw = 0;
+      let prevSym = -1;
+
+      for (let k = 0; k < len; k++) {
+        const s = this.termArrSyms[off + k] & 0x1f;
+        if (s < 26) {
+          counts[s & 7]++;
+          placeSum += s >>> 3;
+          total++;
+          if (prevSym >= 0) {
+            if (s > prevSym) slopeRaw++;
+            else if (s < prevSym) slopeRaw--;
+          }
+          prevSym = s;
+        } else {
+          prevSym = -1;
+        }
+      }
+
+      const bandWeights = counts.map((c) => (total > 0 ? c / total : i === 0 ? 1 : 0));
+      let centroid = 0;
+      for (let b = 0; b < 8; b++) centroid += b * bandWeights[b];
+      const avgPlace = total > 0 ? placeSum / total : 0;
+      const slope = total > 1 ? Math.max(-1, Math.min(1, slopeRaw / (total - 1))) : 0;
+      const placeScale = Math.pow(1.26, avgPlace);
+
+      const chronLock = Math.min(1, this.termChronAge[mid] / OCTAVE);
+      const chronBeat = popcount32(this.termChronBeatBits[mid]) / OCTAVE;
+      const chronPolarity = this.termChronPol[mid] / OCTAVE_SQ;
+
+      profiles.push({
+        index: i,
+        terminalId: mid,
+        word: this.getTerminalWord(mid),
+        charge: Math.min(1, this.termFireCharge[mid] / MOTOR_FIRE_THRESHOLD),
+        fired: (this.motorFiredMask & (1 << i)) !== 0,
+        bandWeights,
+        centroid,
+        slope,
+        placeScale,
+        chronLock,
+        chronBeat,
+        chronPolarity,
+      });
+    }
+    return profiles;
   }
 
   getStats(): NetworkStats {
@@ -1897,6 +2118,13 @@ export class WaveSoANetwork {
         adrenaline: this.chemicals.adrenaline,
         cortisol: this.chemicals.cortisol,
         calm: this.chemicals.calm,
+      },
+      chron: {
+        lockRatio: this.chron.lockRatio,
+        beatRate: this.chron.beatRate,
+        polarity: this.chron.polarity,
+        settlingTicks: this.chron.settlingTicks,
+        regime: this.chron.regime,
       },
       memory: memStats,
       motorWord: this.lastMotorWord,

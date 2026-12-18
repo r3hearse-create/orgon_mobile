@@ -775,7 +775,24 @@ export class OrgonSpiderAgent {
         this.env.startTrial('cue');
       }
     } else if (this.mode === 'cue' && this.epSteps >= 18) {
-      // Episode timeout safety in cue mode: mild cortisol and restart cleanly
+      // Cortisol loop-breaker: apply -z INHIBIT veto to stalling actions so the spider escapes unproductive loops!
+      const stallSpan = Math.min(2, this.epTrace.length);
+      for (let k = 0; k < stallSpan; k++) {
+        const st = this.epTrace[this.epTrace.length - 1 - k];
+        this.net.memory.recordEpisode(
+          st.ctxLo,
+          st.ctxHi,
+          st.inMask,
+          st.inHash,
+          st.action,
+          0,
+          0.55,
+          nextObs.inMask,
+          '',
+          this.stepCount,
+        );
+      }
+      this.lastCortisol = 0.65;
       this.episodeCount++;
       this.recentTrials.push(0);
       if (this.recentTrials.length > 24) this.recentTrials.shift();

@@ -398,6 +398,8 @@ export class SoundToWordPipeline {
   private ctx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   private silentSink: GainNode | null = null;
+  private fileDirectGain: GainNode | null = null;
+  private fileDirectEnabled = true;
   private fftBuf: Uint8Array<ArrayBuffer> | null = null;
   private timeBuf: Uint8Array<ArrayBuffer> | null = null;
   private micStream: MediaStream | null = null;
@@ -414,6 +416,35 @@ export class SoundToWordPipeline {
   micError: string | null = null;
   captureCount = 0; // increments every time live sound is encoded into a wave word
   lastResult: WaveContainerResult = encodeRatiosToWaveWord([0.25, 0.2, 0.15, 0, 0, 0.15, 0.18, 0.07]);
+  onLiveSourceChange:
+    | ((src: AudioNode | null, ctx: AudioContext | null, mode: 'manual' | 'mic' | 'file' | 'probe') => void)
+    | null = null;
+
+  attachAudioContext(sharedCtx: AudioContext): void {
+    if (this.ctx === sharedCtx) return;
+    if (!this.ctx) {
+      this.ctx = sharedCtx;
+    }
+  }
+
+  getAudioContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  getLiveAudioSource(): AudioNode | null {
+    return this.activeSource;
+  }
+
+  /**
+   * Toggle dry direct speaker monitoring for uploaded audio files (muted when ORGON's resonance burst bank is active
+   * so you hear the live audio sculpted cleanly by ORGON's 8 motor resonance profiles without dry doubling).
+   */
+  setFileDirectMonitor(directOn: boolean): void {
+    this.fileDirectEnabled = directOn;
+    if (this.fileDirectGain && this.ctx) {
+      this.fileDirectGain.gain.setTargetAtTime(directOn ? 1.0 : 0.0, this.ctx.currentTime, 0.03);
+    }
+  }
 
   private ensureAnalyser(): { ctx: AudioContext; analyser: AnalyserNode } {
     if (!this.ctx) {
@@ -453,6 +484,14 @@ export class SoundToWordPipeline {
       }
       this.activeSource = null;
     }
+    if (this.fileDirectGain) {
+      try {
+        this.fileDirectGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.fileDirectGain = null;
+    }
     if (this.micStream) {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
@@ -467,6 +506,7 @@ export class SoundToWordPipeline {
     }
     this.lastRms = 0;
     this.micSignalDetected = false;
+    this.onLiveSourceChange?.(null, this.ctx, 'manual');
   }
 
   async startMic(): Promise<{ ok: boolean; error?: string }> {
@@ -485,7 +525,7 @@ export class SoundToWordPipeline {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: false,
+            echoCancellation: true,
             noiseSuppression: false,
             autoGainControl: true,
           },
@@ -506,6 +546,7 @@ export class SoundToWordPipeline {
       this.activeSource = src;
       this.mode = 'mic';
       this.prevRatios = null;
+      this.onLiveSourceChange?.(src, ctx, 'mic');
 
       // Monitor hardware mic disconnect/mute cleanly
       const track = stream.getAudioTracks()[0];
@@ -537,14 +578,21 @@ export class SoundToWordPipeline {
       audioEl.crossOrigin = 'anonymous';
       const src = ctx.createMediaElementSource(audioEl);
       src.connect(analyser);
-      // Connect file source directly to speakers (analyser itself stays on silentSink so mic never feeds back!)
-      src.connect(ctx.destination);
+
+      // Direct speaker path is muted automatically when ORGON's resonance burst bank is ON
+      const directGain = ctx.createGain();
+      directGain.gain.value = this.fileDirectEnabled ? 1.0 : 0.0;
+      src.connect(directGain);
+      directGain.connect(ctx.destination);
+      this.fileDirectGain = directGain;
+
       await audioEl.play();
       this.fileObjectUrl = url;
       this.fileEl = audioEl;
       this.activeSource = src;
       this.mode = 'file';
       this.prevRatios = null;
+      this.onLiveSourceChange?.(src, ctx, 'file');
       return true;
     } catch {
       return false;
