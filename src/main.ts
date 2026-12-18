@@ -29,7 +29,6 @@ import {
   type OpDir,
 } from './grammar.ts';
 import {
-  CONSOLIDATION_THRESHOLD,
   DEFAULT_SNAP_RADIUS,
   FLAG_FROZEN,
   FLAG_PERMANENT,
@@ -40,6 +39,7 @@ import {
   ROLE_MOTOR_PORT,
   TRUST_MAX,
   WaveSoANetwork,
+  localOctaveForDepth,
   maxLenForDepth,
   speedStrideForDepth,
   type InternalWorldSnapshot,
@@ -629,7 +629,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                   <div id="statHubs" class="stat-val">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">PERM / FRZ</div>
+                  <div class="stat-label">PERM / PRN</div>
                   <div id="statFrozen" class="stat-val">--</div>
                 </div>
               </div>
@@ -660,12 +660,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               </div>
 
               <div class="slider-row">
-                <span title="Fan-in Snap Radius (3/8 R)">SNAP R</span>
-                <input id="snapSlider" type="range" min="15" max="95" value="47" />
-                <span id="snapVal" class="badge-tag">0.047</span>
+                <span title="Port Arc Snap Radius (2πR / 16)">SNAP R</span>
+                <input id="snapSlider" type="range" min="15" max="95" value="49" />
+                <span id="snapVal" class="badge-tag">0.049</span>
               </div>
               <div class="slider-row">
-                <span title="Growth per Tick">GROW/T</span>
+                <span title="Max Residual-Driven Growth per Tick">GROW/T</span>
                 <input id="growthSlider" type="range" min="0" max="60" value="7" />
                 <span id="growthVal" class="badge-tag">+7</span>
               </div>
@@ -790,6 +790,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   let running = true;
   let autoSong = false;
   let tickHz = 10;
+  audio.tickHz = tickHz;
   let worldString = 'ABC CBA A.3';
   let geomMode: GeomMode = 'radial';
   let aluOp: AluOp = 'XOR';
@@ -1263,7 +1264,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   function updateUI(): void {
     (root.querySelector('#tickBadge') as HTMLElement).textContent = `T ${String(lastStats.tick).padStart(4, '0')}`;
     (root.querySelector('#hudTopLeft') as HTMLElement).textContent =
-      `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
+      `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.aliveBranches)} br${lastStats.structuralPrunedCount > 0 ? ` · -${fmtNum(lastStats.structuralPrunedCount)}` : ''} / ${fmtNum(lastStats.maxCapacity)}`;
     (root.querySelector('#hudBottomRight') as HTMLElement).textContent =
       `${renderOpts.zoom.toFixed(1)}x · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
     updateWorldAudioHud();
@@ -1446,11 +1447,11 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       (root.querySelector('#statRam') as HTMLElement).textContent =
         `${fmtBytes(lastStats.brainBytesUsed)} / ${fmtBytes(lastStats.brainBytesAllocated)}`;
       (root.querySelector('#statCounts') as HTMLElement).textContent =
-        `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.branchCount)}`;
+        `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.aliveBranches)} live`;
       (root.querySelector('#statHubs') as HTMLElement).textContent =
         `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
       (root.querySelector('#statFrozen') as HTMLElement).textContent =
-        `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
+        `${fmtNum(lastStats.permanentBranches)} perm · -${fmtNum(lastStats.structuralPrunedCount)} prn (${fmtNum(lastStats.recycledSlots)} rec)`;
 
       const errCascadeEl = root.querySelector('#errCascadeVal') as HTMLElement | null;
       if (errCascadeEl) {
@@ -1548,7 +1549,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       const hex = genomeToHex(b.genomeLo, b.genomeHi, b.genomeLen);
       const { trace } = evaluateGenome(b.genomeLo, b.genomeHi, b.genomeLen, 'A');
       const isPerm = Boolean(b.flags & FLAG_PERMANENT);
-      const consolPct = Math.min(100, Math.round((b.consolidation / CONSOLIDATION_THRESHOLD) * 100));
+      const localOct = localOctaveForDepth(b.z);
+      const consolPct = Math.min(100, Math.round((b.consolidation / Math.max(1, localOct)) * 100));
 
       if (togglePermBtn) {
         togglePermBtn.disabled = false;
@@ -1639,8 +1641,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
         <div class="trace-row"><span>TRUST / ELIG</span><strong>T${b.trust}/${TRUST_MAX} · E${b.eligibility}/${OCTAVE}</strong></div>
         <div class="trace-row">
-          <span>LOCK</span>
-          <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
+          <span>LOCK (1 OCT)</span>
+          <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${localOct})`}</strong>
         </div>
         <div class="consol-track"><div class="consol-fill" style="width:${isPerm ? 100 : consolPct}%;background:${isPerm ? '#000000' : '#00B800'};"></div></div>
         <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;max-height:142px;overflow-y:auto;">
@@ -2349,6 +2351,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const speedSlider = root.querySelector('#speedSlider') as HTMLInputElement;
   speedSlider.addEventListener('input', () => {
     tickHz = parseInt(speedSlider.value, 10);
+    audio.tickHz = tickHz;
     (root.querySelector('#speedVal') as HTMLElement).textContent = `${tickHz} Hz`;
   });
 

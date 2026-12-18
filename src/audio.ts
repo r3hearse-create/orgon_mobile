@@ -23,30 +23,39 @@ export interface MotorResonatorParams {
 }
 
 /**
- * Pure dimensionless projection from a Motor Port's own Resonance Profile + Chron state
- * onto concrete resonator parameters (Hz, Q, gain, burst length, stereo pan).
+ * Principle I + V — Pure dimensionless octave projection from a Motor Port's own Resonance Profile + Chron state
+ * onto concrete resonator parameters (Hz, Q, gain, tickHz-synced burst length, stereo pan).
+ * Zero magic floats: all frequency/Q ratios are pure powers of 2^(k/8), and burst duration tracks live tickHz!
  */
 export function computeMotorResonatorParams(
   profile: MotorResonanceProfile,
   carrierHz = 440,
+  tickHz = 10,
 ): MotorResonatorParams {
   const idx = profile.index & 7;
   const baseF = carrierHz * BASE8_RATIOS[idx];
-  const centroidShift = 1 + (profile.centroid - 3.5) * 0.045;
-  const polarityShift = 1 + profile.chronPolarity * 0.09;
-  const freqHz = Math.max(200, Math.min(5600, baseF * profile.placeScale * centroidShift * polarityShift));
+  const centroidShift = Math.pow(2, (profile.centroid - 3.5) / 8);
+  const polarityShift = Math.pow(2, profile.chronPolarity / 8);
+  const freqHz = Math.max(
+    carrierHz * 0.5,
+    Math.min(carrierHz * 8, baseF * profile.placeScale * centroidShift * polarityShift),
+  );
 
-  // Chron lock sharpens the resonator Q (narrower singing bell when settled; wider vocal formant when searching)
-  const q = Math.max(1.8, Math.min(14.0, 2.4 + profile.chronLock * 9.6 - profile.chronBeat * 1.5));
+  // Pure octave power of 2 for Q: 2^1 = 2 neutral, 2^3 = 8 at full Chron lock, 2^0 = 1 at full opponent beat
+  const q = Math.pow(2, 1 + 2 * profile.chronLock - profile.chronBeat);
 
-  // Higher beat rate yields tighter, crisper staccato bursts; deep Chron lock sustains slightly longer bursts
-  const burstSec = Math.max(0.14, Math.min(0.32, 0.20 + profile.chronLock * 0.09 - profile.chronBeat * 0.05));
+  // Sync burst length directly to live simulation clock period (1 / tickHz), modulated by Chron lock/beat
+  const basePeriod = Math.max(0.08, Math.min(0.32, 1 / Math.max(1, tickHz)));
+  const burstSec = Math.max(
+    0.06,
+    Math.min(0.4, basePeriod * (1 + 0.5 * profile.chronLock - 0.25 * profile.chronBeat)),
+  );
 
-  // Peak energy scales with fire charge and firing state
-  const gain = Math.max(0.08, Math.min(0.65, 0.22 + profile.charge * 0.24 + (profile.fired ? 0.16 : 0)));
+  // Peak energy scales cleanly in quarters with fire charge and firing state
+  const gain = Math.max(0.125, Math.min(0.75, 0.25 + profile.charge * 0.25 + (profile.fired ? 0.25 : 0)));
 
-  // Spread M0..M7 across stereo panorama (-0.7 .. +0.7) so each motor has spatial identity
-  const pan = ((idx / 7) * 2 - 1) * 0.7;
+  // Spread M0..M7 across stereo panorama (-0.75 .. +0.75) so each motor has spatial identity
+  const pan = ((idx / 7) * 2 - 1) * 0.75;
 
   return { index: idx, freqHz, q, gain, burstSec, pan };
 }
@@ -66,6 +75,7 @@ export class Layer0AudioSynth {
   enabled = false;
   mode: SynthMode = 'resonance';
   carrierHz = 440; // Raised default A4 projection lens (bright & clear on phone speakers)
+  tickHz = 10; // Live simulation tick rate — drives burst duration & cadence with zero hardcoded ms!
   wetMix = 0.85; // 0..1 resonance wet mix for live audio pass-through bursts
   lastBurstCount = 0;
   private lastBurstAt = 0;
@@ -245,8 +255,9 @@ export class Layer0AudioSynth {
     this.ensureResonanceBank(ctx);
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // Respect crisp burst cadence (~145ms minimum gap so bursts stay articulate and non-overlapping)
-    if (!force && nowMs - this.lastBurstAt < 145) return;
+    // Sync crisp burst cadence directly to simulation tick period (1000 / tickHz)
+    const minGapMs = Math.max(75, Math.min(250, 1000 / Math.max(1, this.tickHz)));
+    if (!force && nowMs - this.lastBurstAt < minGapMs) return;
 
     const firing = profiles.filter((p) => p.fired);
     const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 4) : [];
@@ -317,7 +328,7 @@ export class Layer0AudioSynth {
       const gate = this.motorGates[m];
       if (!filt || !gate) continue;
 
-      const params = computeMotorResonatorParams(p, this.carrierHz);
+      const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
       if (params.burstSec > maxDur) maxDur = params.burstSec;
 
       // Tune this motor's own bandpass resonator frequency & Chron-driven Q
@@ -361,7 +372,7 @@ export class Layer0AudioSynth {
 
     for (let i = 0; i < chosen.length; i++) {
       const p = chosen[i];
-      const params = computeMotorResonatorParams(p, this.carrierHz);
+      const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
       const dur = params.burstSec;
 
       // Per-motor resonant bandpass filter sculpting the motor's own harmonic chirp burst
@@ -369,9 +380,9 @@ export class Layer0AudioSynth {
       filt.type = 'bandpass';
       filt.Q.setValueAtTime(Math.min(10, params.q * 0.75), now);
       filt.frequency.setValueAtTime(params.freqHz, now);
-      const bend = Math.pow(2, Math.max(-0.28, Math.min(0.28, p.slope * 0.22)));
+      const bend = Math.pow(2, Math.max(-0.25, Math.min(0.25, p.slope * 0.25)));
       filt.frequency.exponentialRampToValueAtTime(
-        Math.max(220, Math.min(5600, params.freqHz * bend)),
+        Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, params.freqHz * bend)),
         now + dur,
       );
 
@@ -391,7 +402,7 @@ export class Layer0AudioSynth {
       osc1.type = 'triangle';
       osc1.frequency.setValueAtTime(params.freqHz, now);
       osc1.frequency.exponentialRampToValueAtTime(
-        Math.max(220, Math.min(5600, params.freqHz * bend)),
+        Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, params.freqHz * bend)),
         now + dur,
       );
 
@@ -401,9 +412,15 @@ export class Layer0AudioSynth {
       }
       const osc2 = ctx.createOscillator();
       osc2.type = 'sine';
-      const f2 = Math.min(6000, this.bandHz(domBand) * p.placeScale * (1 + p.chronPolarity * 0.06));
+      const f2 = Math.min(
+        this.carrierHz * 8,
+        this.bandHz(domBand) * p.placeScale * Math.pow(2, p.chronPolarity / 8),
+      );
       osc2.frequency.setValueAtTime(f2, now);
-      osc2.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(6000, f2 * bend)), now + dur);
+      osc2.frequency.exponentialRampToValueAtTime(
+        Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, f2 * bend)),
+        now + dur,
+      );
 
       const mix2 = ctx.createGain();
       mix2.gain.setValueAtTime(0.45, now);
@@ -464,7 +481,7 @@ export class Layer0AudioSynth {
       weights,
       slope,
       centroid,
-      placeScale: Math.pow(1.26, avgPlace),
+      placeScale: Math.pow(2, avgPlace / 8),
     };
   }
 

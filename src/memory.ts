@@ -223,17 +223,21 @@ export class EpisodicWaveMemory {
       const exactInput = this.inHash[i] === iHash;
       const exactCtx = this.ctxLo[i] === cLo;
 
+      // Principle II: Universal Bitwise Jaccard / INHIBIT overlap (1 - |A XOR B| / |A OR B|)
+      const unionBits = popcount32((this.inMask[i] | iMask) >>> 0);
+      const diffBits = popcount32((this.inMask[i] ^ iMask) >>> 0);
+      const jaccardSim = unionBits > 0 ? 1 - diffBits / unionBits : exactInput ? 1 : 0;
+
       let sim = 0;
       if (exactInput && exactCtx) {
-        sim = 1.0; // Exact contextual engram hit!
+        sim = 1.0; // Exact contextual engram hit
       } else if (exactInput && (this.ctxLo[i] === 0 || cLo === 0)) {
-        sim = 0.625; // 5/8 octave weight for context-free input match
-      } else if (exactCtx) {
-        const diff = popcount32((this.inMask[i] ^ iMask) >>> 0);
-        const maskSim = 1 - diff / 32;
-        if (maskSim >= 0.75) sim = maskSim * 0.5;
+        sim = 0.5; // Half-weight when input matches and context is unspecified
+      } else if (exactCtx && jaccardSim > 0.5) {
+        // Same context cue with strict bitwise majority overlap (Jaccard > 1/2)
+        sim = jaccardSim * 0.5;
       } else if (exactInput) {
-        // Same sensory state under a different cue: unvetoed permanent skills transfer at 2/8 octave, context-dependent ones stay at 1/8
+        // Different cue: unvetoed permanent skills transfer at 1/4, context-bound ones stay at 1/8 (1 octave quantum)
         sim = this.posTrust[i] >= ENGRAM_LOCK_FLOOR && this.negVeto[i] === 0 ? 0.25 : 0.125;
       }
 

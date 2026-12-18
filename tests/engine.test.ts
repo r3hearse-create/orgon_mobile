@@ -28,6 +28,7 @@ import {
 import {
   CONSOLIDATION_THRESHOLD,
   DEFAULT_SNAP_RADIUS,
+  FLAG_ALIVE,
   FLAG_PERMANENT,
   LAYER_COUNT,
   LAYER_MAX,
@@ -36,7 +37,9 @@ import {
   ROLE_INPUT_PORT,
   ROLE_MOTOR_PORT,
   WaveSoANetwork,
+  localOctaveForDepth,
   maxLenForDepth,
+  portArcSpacing,
   speedStrideForDepth,
 } from '../src/network.ts';
 
@@ -116,7 +119,9 @@ test('continuous symmetric ±64 depth gradient slows signal speed and expands ma
   assert.equal(speedStrideForDepth(0), 1);
   assert.ok(speedStrideForDepth(64) > speedStrideForDepth(0));
   assert.equal(speedStrideForDepth(-64), speedStrideForDepth(64));
-  assert.equal(maxLenForDepth(0), 16);
+  // Principle I exact Base-8 octave word horizon: Layer 0 = 8, Octave 1 (z=±8) = 16, ..., ±64 = 64
+  assert.equal(maxLenForDepth(0), 8);
+  assert.equal(maxLenForDepth(8), 16);
   assert.equal(maxLenForDepth(64), 64);
   assert.equal(maxLenForDepth(-64), 64);
   for (let z = 1; z <= 64; z++) {
@@ -1029,10 +1034,207 @@ test('Raised 440Hz Burst Resonance Audio computes distinct per-motor resonator f
   const uniqueFreqs = new Set(params.map((p) => Math.round(p.freqHz)));
   assert.ok(uniqueFreqs.size >= 6, `Expected distinct resonator frequencies across M0..M7 (got ${uniqueFreqs.size})`);
   for (const p of params) {
-    assert.ok(p.freqHz >= 200 && p.freqHz <= 5600, `Expected valid raised register freqHz (got ${p.freqHz})`);
-    assert.ok(p.q >= 1.8 && p.q <= 14.0, `Expected valid resonator Q (got ${p.q})`);
-    assert.ok(p.burstSec >= 0.14 && p.burstSec <= 0.32, `Expected crisp discrete burst duration (got ${p.burstSec})`);
+    assert.ok(p.freqHz >= synth.carrierHz * 0.5 && p.freqHz <= synth.carrierHz * 8, `Expected valid octave freqHz (got ${p.freqHz})`);
+    assert.ok(p.q >= 1.0 && p.q <= 8.0, `Expected pure power-of-2 resonator Q in [1, 8] (got ${p.q})`);
+    assert.ok(p.burstSec >= 0.06 && p.burstSec <= 0.4, `Expected tickHz-synced discrete burst duration (got ${p.burstSec})`);
   }
 });
+
+test('Principle IV: True structural live pruning unlinks starved branches, protects Motor Ports, and recycles SoA slots in O(1)', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 2400,
+    growthPerTick: 6,
+    seed: 5050,
+  });
+
+  // Seed extra competing branches and run alternating stimuli so losing branches exhaust their 1 rescue and starve!
+  net.growBurst(80, 'ABC CBA');
+  let stats = net.getStats();
+  const stim = ['ABC', 'XYZ', 'DEF', 'IJK', 'CBA', 'UVW'];
+  for (let t = 0; t < 70; t++) {
+    stats = net.step(stim[t % stim.length]);
+  }
+
+  assert.ok(
+    stats.structuralPrunedCount > 0,
+    `Expected true structural pruning of starved/idle branches (got structuralPrunedCount=${stats.structuralPrunedCount})`,
+  );
+  assert.ok(
+    stats.aliveBranches <= stats.branchCount,
+    `aliveBranches (${stats.aliveBranches}) must never exceed high-water branchCount (${stats.branchCount})`,
+  );
+
+  // 1. Verify Motor Port Protection: every ROLE_MOTOR_PORT MUST retain >= 1 live feeder branch!
+  for (const mId of net.motorPortIds) {
+    assert.ok(net.termFanIn[mId] >= 1, `Motor port T#${mId} lost its last feeder wire (fanIn=${net.termFanIn[mId]})`);
+    let liveFeeders = 0;
+    let cur = net.termFirstIn[mId];
+    let guard = 0;
+    while (cur !== -1 && guard < 128) {
+      assert.ok((net.brFlags[cur] & FLAG_ALIVE) !== 0, `Dead branch #${cur} still linked in Motor port T#${mId}`);
+      liveFeeders++;
+      cur = net.brNextIn[cur];
+      guard++;
+    }
+    assert.equal(liveFeeders, net.termFanIn[mId], `Motor port T#${mId} fanIn mismatch (${liveFeeders} vs ${net.termFanIn[mId]})`);
+  }
+
+  // 2. Verify NO dead branch remains linked in ANY terminal's incoming or outgoing linked lists!
+  let deadCount = 0;
+  for (let b = 0; b < net.branchCount; b++) {
+    if ((net.brFlags[b] & FLAG_ALIVE) === 0) {
+      deadCount++;
+      assert.equal(net.brNextIn[b], -1, `Pruned branch #${b} must have brNextIn === -1`);
+      assert.equal(net.brNextOut[b], -1, `Pruned branch #${b} must have brNextOut === -1`);
+    }
+  }
+  assert.equal(net.branchCount - deadCount, stats.aliveBranches, 'aliveBranches must exactly equal count of FLAG_ALIVE slots');
+
+  // 3. Verify O(1) SoA slot recycling: if freed slots exist (or after explicit starve), growBurst reuses freed slots without growing branchCount!
+  net.growthPerTick = 0;
+  // Run more ticks with growth disabled to accumulate recycled slots cleanly
+  for (let t = 0; t < 40; t++) {
+    stats = net.step(stim[t % stim.length]);
+  }
+  assert.ok(stats.recycledSlots > 0, `Expected freed branch slots waiting on freeBranchIds stack (got ${stats.recycledSlots})`);
+  const beforeRecycled = stats.recycledSlots;
+  const beforeHighWater = net.branchCount;
+  const beforeAlive = stats.aliveBranches;
+  const reuseN = Math.min(4, beforeRecycled);
+  const added = net.growBurst(reuseN, 'ABC');
+  const afterStats = net.getStats();
+  assert.equal(added, reuseN);
+  assert.equal(net.branchCount, beforeHighWater, 'Recycled slots must reuse existing SoA indices without bumping branchCount');
+  assert.ok(afterStats.aliveBranches >= beforeAlive + reuseN);
+  assert.ok(afterStats.recycledSlots <= beforeRecycled - reuseN);
+});
+
+test('Principle I & IV: Port-derived geometry, 1-local-octave grace window, and residual-driven homeostatic sprouting', () => {
+  // Port-derived snap radius matches 2*pi*R / 16 exactly
+  assert.ok(Math.abs(DEFAULT_SNAP_RADIUS - portArcSpacing(16)) < 1e-9);
+  assert.equal(localOctaveForDepth(0), OCTAVE);
+  assert.equal(localOctaveForDepth(8), OCTAVE * speedStrideForDepth(8));
+  assert.equal(localOctaveForDepth(-16), localOctaveForDepth(16));
+
+  // 1-local-octave grace window: no brand-new branch is structurally pruned during tick <= 8!
+  const net = new WaveSoANetwork({
+    maxNodes: 4096,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1200,
+    growthPerTick: 6,
+    seed: 108,
+  });
+  for (let t = 0; t < OCTAVE - 1; t++) {
+    const s = net.step(t % 2 === 0 ? 'ABC' : 'XYZ');
+    assert.equal(s.structuralPrunedCount, 0, `Branch pruned inside 1-local-octave grace window at tick ${s.tick}`);
+  }
+
+  // Residual-driven homeostatic sprouting: when a minimal circuit achieves exact 0 residual after tick 8,
+  // automatic sprouting halts cleanly even with growthPerTick > 0!
+  const calmNet = new WaveSoANetwork({
+    maxNodes: 2048,
+    portLayout: 'circle',
+    portCount: 4,
+    activeBudget: 1200,
+    growthPerTick: 0,
+    seed: 909,
+  });
+  // Keep only exact 0-op identity motor feeders alive so the entire network achieves strictly 0 INHIBIT residual on 'A'
+  for (let t = 0; t < 20; t++) {
+    calmNet.step('A');
+  }
+  for (let b = 0; b < calmNet.branchCount; b++) {
+    const dst = calmNet.brDst[b];
+    if (calmNet.termRole[dst] !== ROLE_MOTOR_PORT) {
+      calmNet.setBranchPermanent(b, false);
+      calmNet.pruneBranch(b);
+    } else {
+      calmNet.setBranchOperators(b, []);
+    }
+  }
+  for (let t = 0; t < 4; t++) {
+    calmNet.step('A');
+  }
+  const beforeCalm = calmNet.getStats();
+  assert.equal(beforeCalm.avgSurprise, 0, `Expected 0 surprise on exact echo (got ${beforeCalm.avgSurprise})`);
+  assert.equal(beforeCalm.residualPlusBits, 0);
+  assert.equal(beforeCalm.residualMinusBits, 0);
+
+  // Turn growthPerTick ceiling ON while residual === 0 -> 0 new branches should sprout!
+  calmNet.growthPerTick = 8;
+  const calmAfter = calmNet.step('A');
+  assert.equal(calmAfter.aliveBranches, beforeCalm.aliveBranches, 'Homeostatic growth must sprout 0 branches when INHIBIT residual is 0');
+
+  // Inject novel high-residual stimulus -> residual-driven sprouting immediately resumes!
+  const wake1 = calmNet.step('ABCDEFGH');
+  const wake2 = calmNet.step('ABCDEFGH');
+  assert.ok(wake2.aliveBranches > beforeCalm.aliveBranches || wake1.avgSurprise > 0, 'High residual must re-ignite homeostatic sprouting');
+});
+
+test('Principle II, III & V: Threshold-free Chron argmax, 8-bit Cortisol stall register, Jaccard memory, and tick-synced octave audio', async () => {
+  const { EpisodicWaveMemory } = await import('../src/memory.ts');
+  const { computeMotorResonatorParams } = await import('../src/audio.ts');
+
+  // 1. Threshold-free Chron argmax: SEARCH during first incomplete octave (< 8), FAINT_OVERLAP on steady input, OPPONENT_BEAT on alternating polarity
+  const steadyNet = new WaveSoANetwork({ maxNodes: 4096, portCount: 8, growthPerTick: 0, seed: 301 });
+  let s = steadyNet.step('ABC');
+  assert.equal(s.chron.regime, 'SEARCH', 'Chron must report SEARCH during incomplete first octave (tick < 8)');
+  for (let t = 0; t < 16; t++) s = steadyNet.step('ABC');
+  assert.ok(s.chron.lockRatio >= 0.75, `Expected high Chron lockRatio on steady input (got ${s.chron.lockRatio})`);
+  assert.equal(s.chron.regime, 'FAINT_OVERLAP', `Expected argmax FAINT_OVERLAP on steady input (got ${s.chron.regime})`);
+
+  const beatNet = new WaveSoANetwork({ maxNodes: 4096, portCount: 8, growthPerTick: 0, seed: 302 });
+  for (let t = 0; t < 16; t++) s = beatNet.step(t % 2 === 0 ? 'ABC' : 'CBA');
+  assert.equal(s.chron.regime, 'OPPONENT_BEAT', `Expected argmax OPPONENT_BEAT on alternating polarity (got ${s.chron.regime})`);
+  assert.ok(
+    s.chemicals.cortisol >= 0 && s.chemicals.cortisol <= s.avgSurprise + 1e-6,
+    `Severity-weighted 8-bit Cortisol must stay bounded by [0, avgSurprise] (cort=${s.chemicals.cortisol}, avg=${s.avgSurprise})`,
+  );
+
+  // 2. Pure Bitwise Jaccard / INHIBIT Episodic Memory + Majority Veto
+  const mem = new EpisodicWaveMemory(256);
+  // Mask with 8 bits set (0xFF); query with 6/8 bits matching -> Jaccard = 6/8 = 0.75 (> 0.5 majority overlap!)
+  mem.recordEpisode(42, 1, 0x000000ff, 1001, 2, 1.0, 0, 0x000000ff, 'ABCD', 1);
+  // Vetoed action 3 on same cue & input
+  mem.recordEpisode(42, 1, 0x000000ff, 1001, 3, 0, 1.0, 0x000000ff, 'TRAP', 2);
+
+  const exactRes = mem.queryActions(42, 0x000000ff, 1001, 4);
+  assert.ok(exactRes[2].netScore > 0 && !exactRes[2].vetoed);
+  assert.equal(exactRes[3].vetoed, true, 'Majority veto (negVeto > posTrust && negVeto >= 8) must block action 3');
+
+  // Partial overlap (6/8 bits = Jaccard 0.75 > 0.5) recalls action 2; disjoint mask (0 bits overlap) does not!
+  const partialRes = mem.queryActions(42, 0x0000003f, 9999, 4);
+  const disjointRes = mem.queryActions(42, 0x00ff0000, 9998, 4);
+  assert.ok(partialRes[2].confidence > 0, 'Jaccard > 0.5 bitwise overlap must recall action 2');
+  assert.equal(disjointRes[2].confidence, 0, 'Disjoint bitwise mask (Jaccard 0) must not spuriously match');
+
+  // 3. Pure octave powers of 2 and live tickHz-synced audio burst duration
+  const sampleProfile = {
+    index: 0,
+    terminalId: 1,
+    word: 'ABCD',
+    charge: 0.5,
+    fired: true,
+    bandWeights: [0.25, 0.25, 0.25, 0.25, 0, 0, 0, 0],
+    centroid: 3.5,
+    slope: 0,
+    placeScale: 1,
+    chronLock: 1,
+    chronBeat: 0,
+    chronPolarity: 0,
+  };
+  const slowAudio = computeMotorResonatorParams(sampleProfile, 440, 4);
+  const fastAudio = computeMotorResonatorParams(sampleProfile, 440, 20);
+  assert.equal(slowAudio.q, 8, 'Full Chron lock (1) with 0 beat must give exact Q = 2^3 = 8');
+  assert.ok(
+    slowAudio.burstSec > fastAudio.burstSec,
+    `Burst duration must scale inversely with live tickHz (4Hz=${slowAudio.burstSec}s vs 20Hz=${fastAudio.burstSec}s)`,
+  );
+});
+
 
 

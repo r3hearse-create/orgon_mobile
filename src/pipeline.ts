@@ -51,8 +51,8 @@ export function extractSelfFramed8Ratios(
     return { ratios: [0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125], supportSpan: 0, flat: true };
   }
 
-  // Step 2: Self-frame active support [lo..hi] relative to signal's OWN peak (>= 5% of peak)
-  const relFloor = peak * 0.05;
+  // Step 2: Self-frame active support [lo..hi] relative to signal's OWN peak (>= 1/64 of peak, 1 octave-sq below peak)
+  const relFloor = peak / 64;
   let lo = -1;
   let hi = -1;
   for (let i = 0; i < n; i++) {
@@ -144,7 +144,7 @@ export function encodeRatiosToWaveWord(
   isFlat = false,
 ): WaveContainerResult {
   const budget = Math.max(3, Math.min(64, opts.symbolBudget ?? 16));
-  const minRatio = opts.minBandRatio ?? 0.065;
+  const minRatio = opts.minBandRatio ?? 1 / 16; // Half of one uniform 8-band share (0.5 * 1/8 = 1/16)
   const splitValleys = opts.splitValleys ?? true;
 
   // Enforce pure normalization (sum = 1) regardless of caller scaling
@@ -192,7 +192,7 @@ export function encodeRatiosToWaveWord(
     }
   }
   // If stationary / single frame, infer slope from dimensionless skew across the container
-  if (Math.abs(slope) < 0.025) {
+  if (Math.abs(slope) < 1 / 64) {
     const lowHalf = ratios[0] + ratios[1] + ratios[2] + ratios[3];
     const highHalf = ratios[4] + ratios[5] + ratios[6] + ratios[7];
     slope = (highHalf - lowHalf) * 0.5;
@@ -246,7 +246,7 @@ export function encodeRatiosToWaveWord(
     }
   }
 
-  // Partition into distinct words across zero gaps OR genuine local valleys (multi-property split)
+  // Partition into distinct words across zero gaps OR strict local valleys (dip > 1/16 below BOTH neighbors)
   const groups: Array<{ bands: number[]; deltaRatio: number }> = [];
   if (splitValleys) {
     let cur: number[] = [];
@@ -256,8 +256,7 @@ export function encodeRatiosToWaveWord(
         const isLocalValley =
           b > 0 &&
           b < 7 &&
-          ratios[b] < ratios[b - 1] * 0.72 &&
-          ratios[b] < ratios[b + 1] * 0.72;
+          Math.min(ratios[b - 1], ratios[b + 1]) - ratios[b] > 1 / 16;
 
         if (cur.length > 0 && (gapRun >= 1 || isLocalValley) && groups.length < 2) {
           groups.push(makeGroupDelta(cur, ratios, prevRatios));

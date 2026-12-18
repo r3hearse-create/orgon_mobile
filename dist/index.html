@@ -2542,15 +2542,16 @@ class EpisodicWaveMemory {
             if (act >= numActions) continue;
             const exactInput = this.inHash[i] === iHash;
             const exactCtx = this.ctxLo[i] === cLo;
+            const unionBits = popcount32((this.inMask[i] | iMask) >>> 0);
+            const diffBits = popcount32((this.inMask[i] ^ iMask) >>> 0);
+            const jaccardSim = unionBits > 0 ? 1 - diffBits / unionBits : exactInput ? 1 : 0;
             let sim = 0;
             if (exactInput && exactCtx) {
                 sim = 1.0;
             } else if (exactInput && (this.ctxLo[i] === 0 || cLo === 0)) {
-                sim = 0.625;
-            } else if (exactCtx) {
-                const diff = popcount32((this.inMask[i] ^ iMask) >>> 0);
-                const maskSim = 1 - diff / 32;
-                if (maskSim >= 0.75) sim = maskSim * 0.5;
+                sim = 0.5;
+            } else if (exactCtx && jaccardSim > 0.5) {
+                sim = jaccardSim * 0.5;
             } else if (exactInput) {
                 sim = this.posTrust[i] >= ENGRAM_LOCK_FLOOR && this.negVeto[i] === 0 ? 0.25 : 0.125;
             }
@@ -2602,8 +2603,6 @@ const FLAG_PERMANENT = 16;
 const OCTAVE = 8;
 const OCTAVE_SQ = 64;
 const RING_RADIUS = 1 / OCTAVE;
-const DEFAULT_SNAP_RATIO = 3 / OCTAVE;
-const DEFAULT_SNAP_RADIUS = RING_RADIUS * DEFAULT_SNAP_RATIO;
 const MAX_FAN_IN = OCTAVE;
 const CONSOLIDATION_THRESHOLD = OCTAVE_SQ;
 const MOTOR_FIRE_THRESHOLD = OCTAVE_SQ;
@@ -2615,6 +2614,12 @@ const LAYER_MIN = -OCTAVE_SQ;
 const LAYER_MAX = OCTAVE_SQ;
 const LAYER_COUNT = LAYER_MAX - LAYER_MIN + 1;
 const LAYER_ZERO_IDX = -LAYER_MIN;
+function portArcSpacing(portCount) {
+    const p = Math.max(OCTAVE, portCount | 0);
+    return Math.PI * 2 * RING_RADIUS / p;
+}
+const DEFAULT_SNAP_RATIO = 3 / OCTAVE;
+const DEFAULT_SNAP_RADIUS = portArcSpacing(16);
 function clampDepth(z) {
     return Math.max(LAYER_MIN, Math.min(LAYER_MAX, z | 0));
 }
@@ -2623,11 +2628,14 @@ function depthToIdx(z) {
 }
 function maxLenForDepth(z) {
     const az = Math.min(LAYER_MAX, Math.abs(z | 0));
-    return Math.min(MAX_PACKED_SYMS, 16 + (az >> 3) * 6);
+    return Math.min(MAX_PACKED_SYMS, OCTAVE * (1 + (az >> 3)));
 }
 function speedStrideForDepth(z) {
     const az = Math.min(LAYER_MAX, Math.abs(z | 0));
     return 1 + (az >> 3);
+}
+function localOctaveForDepth(z) {
+    return OCTAVE * speedStrideForDepth(z);
 }
 function createRng(seed) {
     let a = seed >>> 0;
@@ -2694,11 +2702,17 @@ class WaveSoANetwork {
     brSurpriseRatio;
     brTrust;
     brConsolidation;
+    brVitality;
+    brRewrites;
+    brBornTick;
+    brLastActiveTick;
     brEligibility;
     brFlags;
     brZ;
     brPulse;
     cellHead;
+    freeBranchIds;
+    freeBranchCount = 0;
     waveCur;
     waveNext;
     waveCurCount = 0;
@@ -2706,10 +2720,13 @@ class WaveSoANetwork {
     waveVisitedTick;
     activeBranchIds;
     activeBranchCount = 0;
+    portCount;
     termCount = 0;
     branchCount = 0;
+    aliveBranchCount = 0;
     tick = 0;
     prunedCount = 0;
+    structuralPrunedCount = 0;
     crystallizedCount = 0;
     snappedCount = 0;
     convergentHubs = 0;
@@ -2754,6 +2771,8 @@ class WaveSoANetwork {
     prevGlobalPol = 0;
     chronBeatBits = 0;
     chronSettlingTicks = 0;
+    cortisolStallBits = 0;
+    pruneCursor = 0;
     slowLayerSig = 0;
     lastChunkError = null;
     depthTermCounts = new Uint32Array(LAYER_COUNT);
@@ -2765,7 +2784,8 @@ class WaveSoANetwork {
     constructor(config = {}){
         this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
         this.portLayout = config.portLayout ?? 'circle';
-        this.snapRadius = config.snapRadius ?? DEFAULT_SNAP_RADIUS;
+        this.portCount = Math.max(OCTAVE, config.portCount ?? 16);
+        this.snapRadius = config.snapRadius ?? portArcSpacing(this.portCount);
         this.activeBudget = config.activeBudget ?? 6000;
         this.growthPerTick = config.growthPerTick ?? OCTAVE - 1;
         this.pruneThreshold = Math.min(TRUST_INIT - OCTAVE, config.pruneThreshold ?? TRUST_PRUNE);
@@ -2819,17 +2839,22 @@ class WaveSoANetwork {
         this.brSurpriseRatio = new Uint8Array(N);
         this.brTrust = new Uint8Array(N);
         this.brConsolidation = new Uint8Array(N);
+        this.brVitality = new Uint8Array(N);
+        this.brRewrites = new Uint8Array(N);
+        this.brBornTick = new Uint32Array(N);
+        this.brLastActiveTick = new Uint32Array(N);
         this.brEligibility = new Uint8Array(N);
         this.brFlags = new Uint8Array(N);
         this.brZ = new Int8Array(N);
         this.brPulse = new Uint8Array(N);
         this.cellHead = new Int32Array(GRID_CELLS);
         this.cellHead.fill(-1);
+        this.freeBranchIds = new Uint32Array(N);
         this.waveCur = new Uint32Array(Q);
         this.waveNext = new Uint32Array(Q);
         this.waveVisitedTick = new Uint32Array(N);
         this.activeBranchIds = new Uint32Array(Q);
-        this.initAlignedPorts(config.portCount ?? 16);
+        this.initAlignedPorts(this.portCount);
         this.growBurst(160, 'ABC CBA A.3');
     }
     ensureTermWordCap(id) {
@@ -2885,6 +2910,8 @@ class WaveSoANetwork {
         const r2 = this.snapRadius * this.snapRadius;
         const cx0 = Math.max(0, Math.min(GRID_DIM - 1, x * GRID_DIM | 0));
         const cy0 = Math.max(0, Math.min(GRID_DIM - 1, y * GRID_DIM | 0));
+        const zOctave = z >> 3;
+        const zTol = speedStrideForDepth(z);
         let bestId = -1;
         let bestD2 = r2;
         for(let dy = -1; dy <= 1; dy++){
@@ -2896,7 +2923,8 @@ class WaveSoANetwork {
                 let tid = this.cellHead[cy * GRID_DIM + cx];
                 let hops = 0;
                 while(tid !== -1 && hops < 24){
-                    if (tid !== excludeId && this.termFanIn[tid] < MAX_FAN_IN && Math.abs(this.termZ[tid] - z) <= 2) {
+                    const tz = this.termZ[tid];
+                    if (tid !== excludeId && this.termFanIn[tid] < MAX_FAN_IN && (tz >> 3 === zOctave || Math.abs(tz - z) <= zTol)) {
                         const ddx = this.termX[tid] - x;
                         const ddy = this.termY[tid] - y;
                         const d2 = ddx * ddx + ddy * ddy;
@@ -2942,13 +2970,20 @@ class WaveSoANetwork {
         return id;
     }
     addBranch(srcId, dstId, z, genLo, genHi, genLen, outBuf, outOff, outLen, outMask) {
-        if (this.branchCount >= this.maxNodes) return -1;
-        const id = this.branchCount++;
+        let id;
+        if (this.freeBranchCount > 0) {
+            id = this.freeBranchIds[--this.freeBranchCount];
+        } else {
+            if (this.branchCount >= this.maxNodes) return -1;
+            id = this.branchCount++;
+        }
         this.ensureBrWordCap(id);
+        const zClamped = clampDepth(z);
         const oLen = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
+        const localOct = Math.min(255, localOctaveForDepth(zClamped));
         this.brSrc[id] = srcId;
         this.brDst[id] = dstId;
-        this.brZ[id] = clampDepth(z);
+        this.brZ[id] = zClamped;
         this.brGenomeLo[id] = genLo >>> 0;
         this.brGenomeHi[id] = genHi >>> 0;
         this.brGenomeLen[id] = Math.max(1, Math.min(16, genLen));
@@ -2957,8 +2992,12 @@ class WaveSoANetwork {
         this.brOutMask[id] = outMask >>> 0;
         this.brSurpriseBits[id] = OCTAVE;
         this.brSurpriseRatio[id] = OCTAVE_SQ >> 1;
+        this.brVitality[id] = localOct;
         this.brTrust[id] = TRUST_INIT;
         this.brConsolidation[id] = 0;
+        this.brRewrites[id] = 0;
+        this.brBornTick[id] = this.tick;
+        this.brLastActiveTick[id] = this.tick;
         this.brEligibility[id] = 0;
         this.brFlags[id] = FLAG_ALIVE | FLAG_ACTIVE;
         this.brPulse[id] = 180;
@@ -2971,7 +3010,96 @@ class WaveSoANetwork {
         }
         this.brNextOut[id] = this.termFirstOut[srcId];
         this.termFirstOut[srcId] = id;
+        this.aliveBranchCount++;
         return id;
+    }
+    pruneBranch(bId) {
+        if (bId < 0 || bId >= this.branchCount) return false;
+        const flags = this.brFlags[bId];
+        if ((flags & FLAG_ALIVE) === 0 || (flags & FLAG_PERMANENT) !== 0) return false;
+        const localOct = localOctaveForDepth(this.brZ[bId]);
+        if (this.tick - this.brBornTick[bId] < localOct) return false;
+        const srcId = this.brSrc[bId];
+        const dstId = this.brDst[bId];
+        if (this.termRole[dstId] === ROLE_MOTOR_PORT && this.termFanIn[dstId] <= 1) {
+            const nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
+            const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
+            this.brGenomeLo[bId] = nextG.lo;
+            this.brGenomeHi[bId] = nextG.hi;
+            this.brGenomeLen[bId] = nextG.len;
+            this.brVitality[bId] = localOct;
+            this.brTrust[bId] = TRUST_INIT;
+            this.brConsolidation[bId] = 0;
+            this.brRewrites[bId] = 0;
+            this.brLastActiveTick[bId] = this.tick;
+            this.prunedCount++;
+            return false;
+        }
+        let prevIn = -1;
+        let curIn = this.termFirstIn[dstId];
+        let guard = 0;
+        while(curIn !== -1 && guard < 128){
+            if (curIn === bId) {
+                if (prevIn === -1) this.termFirstIn[dstId] = this.brNextIn[bId];
+                else this.brNextIn[prevIn] = this.brNextIn[bId];
+                break;
+            }
+            prevIn = curIn;
+            curIn = this.brNextIn[curIn];
+            guard++;
+        }
+        if (this.termFanIn[dstId] > 0) {
+            const prevFan = this.termFanIn[dstId];
+            this.termFanIn[dstId] = prevFan - 1;
+            if (prevFan === 2 && this.convergentHubs > 0) {
+                this.convergentHubs--;
+            }
+        }
+        let prevOut = -1;
+        let curOut = this.termFirstOut[srcId];
+        guard = 0;
+        while(curOut !== -1 && guard < 128){
+            if (curOut === bId) {
+                if (prevOut === -1) this.termFirstOut[srcId] = this.brNextOut[bId];
+                else this.brNextOut[prevOut] = this.brNextOut[bId];
+                break;
+            }
+            prevOut = curOut;
+            curOut = this.brNextOut[curOut];
+            guard++;
+        }
+        this.brNextIn[bId] = -1;
+        this.brNextOut[bId] = -1;
+        this.brFlags[bId] = 0;
+        this.brPulse[bId] = 0;
+        this.brVitality[bId] = 0;
+        this.brTrust[bId] = 0;
+        this.brConsolidation[bId] = 0;
+        this.brEligibility[bId] = 0;
+        if (this.aliveBranchCount > 0) this.aliveBranchCount--;
+        this.structuralPrunedCount++;
+        if (this.freeBranchCount < this.freeBranchIds.length) {
+            this.freeBranchIds[this.freeBranchCount++] = bId;
+        }
+        return true;
+    }
+    sweepStarvedBranches() {
+        const n = this.branchCount;
+        if (n === 0) return;
+        const batch = Math.min(n, OCTAVE_SQ);
+        for(let i = 0; i < batch; i++){
+            const bId = this.pruneCursor % n;
+            this.pruneCursor = (bId + 1) % n;
+            const flags = this.brFlags[bId];
+            if ((flags & FLAG_ALIVE) === 0 || (flags & FLAG_PERMANENT) !== 0) continue;
+            const localOct = localOctaveForDepth(this.brZ[bId]);
+            const idleTicks = this.tick - this.brLastActiveTick[bId];
+            const dstId = this.brDst[bId];
+            const isDeadEndLeaf = this.termRole[dstId] === ROLE_CRYSTALLIZED && this.termFirstOut[dstId] === -1 && this.termFanIn[dstId] <= 1;
+            if (this.brVitality[bId] === 0 || isDeadEndLeaf && idleTicks > localOct * 2) {
+                this.pruneBranch(bId);
+            }
+        }
     }
     addExplicitHop(srcId, x, y, z, ops, presetWord = 'A') {
         const pLen = packWordGroupToBuf(presetWord, _scratchBuf, 0, maxLenForDepth(z));
@@ -3038,7 +3166,7 @@ class WaveSoANetwork {
         return chunks[cy * 8 + cx];
     }
     sproutOutwardBranch(parentId, worldBuf, worldLen) {
-        if (this.branchCount >= this.maxNodes) return -1;
+        if (this.freeBranchCount === 0 && this.branchCount >= this.maxNodes) return -1;
         const px = this.termX[parentId];
         const py = this.termY[parentId];
         const pAngle = this.termAngle[parentId];
@@ -3046,21 +3174,24 @@ class WaveSoANetwork {
         const pDir = this.termDir[parentId];
         const pRole = this.termRole[parentId];
         const nextZ = pRole === ROLE_INPUT_PORT ? 0 : clampDepth(pZ + (pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1));
-        const spread = (this.rng() - 0.5) * (Math.PI / 3.5);
+        const sectorAngle = Math.PI * 2 / this.portCount;
+        const spread = (this.rng() * 2 - 1) * sectorAngle;
         let angle = pAngle + spread;
+        const ringArc = portArcSpacing(this.portCount);
+        const baseStep = ringArc;
         if (this.portLayout === 'circle') {
             const distCenter = Math.hypot(px - 0.5, py - 0.5);
-            if (distCenter > 0.5 - RING_RADIUS * 0.375) {
-                angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI * 0.375 : -Math.PI * 0.375);
+            if (distCenter > 0.5 - ringArc) {
+                angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
             }
-        } else if (py < RING_RADIUS * 0.625) {
-            angle = (this.rng() - 0.5) * Math.PI * 0.625;
+        } else if (py < ringArc) {
+            angle = (this.rng() * 2 - 1) * (Math.PI / 2);
         }
-        const baseStep = RING_RADIUS * 0.25;
         const absZ = Math.abs(nextZ);
-        const stepDist = baseStep * (0.75 + this.rng() * (1 - absZ / (LAYER_MAX * 2)));
-        const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
-        const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
+        const depthScale = 1 - absZ / (LAYER_MAX * 2);
+        const stepDist = baseStep * (1.0 + this.rng() * depthScale);
+        const nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+        const ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
         let seedBuf;
         let seedOff = 0;
         let seedLen = 1;
@@ -3109,7 +3240,8 @@ class WaveSoANetwork {
     growBurst(count, worldString) {
         const wLen = packWordGroupToBuf(worldString, _burstBuf, 0, MAX_PACKED_SYMS);
         let added = 0;
-        const limit = Math.min(count, this.maxNodes - this.branchCount);
+        const availSlots = this.maxNodes - this.aliveBranchCount;
+        const limit = Math.min(count, availSlots);
         const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
         const pickCandidate = ()=>{
             if (this.termCount < 48 || this.rng() < 2 / OCTAVE) {
@@ -3136,7 +3268,7 @@ class WaveSoANetwork {
         }
         for(let i = 0; i < this.motorPortIds.length; i++){
             const mId = this.motorPortIds[i];
-            if (this.termFanIn[mId] < 4 && this.branchCount < this.maxNodes) {
+            if (this.termFanIn[mId] < 4 && (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)) {
                 const srcId = this.inputPortIds[i % this.inputPortIds.length];
                 const gen = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
                 evaluateWordBuf(_burstBuf, 0, wLen, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalBuf, 0, _evalMeta);
@@ -3150,7 +3282,7 @@ class WaveSoANetwork {
         let bId = this.termFirstOut[termId];
         let hops = 0;
         while(bId !== -1 && len < cap && hops < 24){
-            if (this.waveVisitedTick[bId] !== stamp) {
+            if ((this.brFlags[bId] & FLAG_ALIVE) !== 0 && this.waveVisitedTick[bId] !== stamp) {
                 this.waveVisitedTick[bId] = stamp;
                 queue[len++] = bId;
             }
@@ -3197,9 +3329,13 @@ class WaveSoANetwork {
             this.termPredLen[mid] = wLen;
             this.termPredMask[mid] = worldMask;
         }
-        const cortisolSproutBoost = this.chemicals.cortisol > 0.5 ? 2 : 0;
-        if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
-            this.growBurst(this.growthPerTick + cortisolSproutBoost, worldString);
+        if (this.growthPerTick > 0 && (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)) {
+            const prevResBits = popcount32((this.lastResidualPlusMask | this.lastResidualMinusMask) >>> 0);
+            const residualDrive = this.tick <= OCTAVE ? Math.max(this.lastAvgSurprise, 1 / OCTAVE) : Math.max(this.lastAvgSurprise, prevResBits / Math.max(1, popcount32(worldMask | 1)));
+            const sproutsThisTick = residualDrive <= 0 ? 0 : Math.min(this.growthPerTick, Math.max(1, Math.round(this.growthPerTick * Math.min(1, residualDrive))));
+            if (sproutsThisTick > 0) {
+                this.growBurst(sproutsThisTick, worldString);
+            }
         }
         let activeCount = 0;
         let surpriseSum = 0;
@@ -3223,23 +3359,28 @@ class WaveSoANetwork {
             let bId = this.termFirstIn[mId];
             let chargeGain = 0;
             while(bId !== -1 && activeCount < this.activeBranchIds.length){
-                touchedMotorBranches.add(bId);
-                const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
-                surpriseSum += relRatio;
-                if (relRatio < bestL0Ratio) {
-                    bestL0Ratio = relRatio;
-                    bestL0Mask = this.brOutMask[bId];
+                if ((this.brFlags[bId] & FLAG_ALIVE) !== 0) {
+                    touchedMotorBranches.add(bId);
+                    this.brLastActiveTick[bId] = stamp;
+                    const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
+                    surpriseSum += relRatio;
+                    if (relRatio < bestL0Ratio) {
+                        bestL0Ratio = relRatio;
+                        bestL0Mask = this.brOutMask[bId];
+                    }
+                    if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
+                    this.brPulse[bId] = 255;
+                    this.activeBranchIds[activeCount++] = bId;
+                    chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
                 }
-                if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
-                this.brPulse[bId] = 255;
-                this.activeBranchIds[activeCount++] = bId;
-                chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
                 bId = this.brNextIn[bId];
             }
             this.resolveConvergentTerminal(mId);
             bId = this.termFirstIn[mId];
             while(bId !== -1){
-                this.forwardBranchSignal(bId, 0, 0);
+                if ((this.brFlags[bId] & FLAG_ALIVE) !== 0) {
+                    this.forwardBranchSignal(bId, 0, 0);
+                }
                 bId = this.brNextIn[bId];
             }
             this.commitWinningPrediction(mId);
@@ -3291,7 +3432,7 @@ class WaveSoANetwork {
         let slowSigAccum = 0;
         for(let i = 0; i < this.waveCurCount && activeCount < budget; i++){
             const bId = this.waveCur[i];
-            if (touchedMotorBranches.has(bId)) continue;
+            if ((this.brFlags[bId] & FLAG_ALIVE) === 0 || touchedMotorBranches.has(bId)) continue;
             const z = this.brZ[bId];
             const zIdx = depthToIdx(z);
             const baseStride = speedStrideForDepth(z);
@@ -3301,6 +3442,7 @@ class WaveSoANetwork {
                 continue;
             }
             const dstId = this.brDst[bId];
+            this.brLastActiveTick[bId] = stamp;
             const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId], this.termPredSyms, dstId * WORD_STRIDE, this.termPredLen[dstId]);
             surpriseSum += relRatio;
             if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
@@ -3338,7 +3480,7 @@ class WaveSoANetwork {
         const nextStamp = stamp + 1;
         for(let i = 0; i < deferredNext.length && this.waveNextCount < budget; i++){
             const bId = deferredNext[i];
-            if (this.waveVisitedTick[bId] !== nextStamp) {
+            if ((this.brFlags[bId] & FLAG_ALIVE) !== 0 && this.waveVisitedTick[bId] !== nextStamp) {
                 this.waveVisitedTick[bId] = nextStamp;
                 this.waveNext[this.waveNextCount++] = bId;
             }
@@ -3366,29 +3508,35 @@ class WaveSoANetwork {
         }
         const effectiveCredit = externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
         if (effectiveCredit !== 0) {
-            const dopaGainMult = 1 + Math.round(this.chemicals.dopamine * 2);
             for(let i = 0; i < activeCount; i++){
                 const bId = this.activeBranchIds[i];
+                if ((this.brFlags[bId] & FLAG_ALIVE) === 0) continue;
                 const elig = this.brEligibility[bId];
                 if (elig === 0) continue;
                 const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
+                const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
                 if (effectiveCredit > 0) {
-                    const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) * dopaGainMult;
-                    this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
-                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
+                    const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+                    const nextVit = Math.min(255, Math.min(localOct * 2, this.brVitality[bId] + bonus));
+                    this.brVitality[bId] = nextVit;
+                    this.brTrust[bId] = Math.min(TRUST_MAX, Math.round(nextVit / Math.max(1, localOct * 2) * TRUST_MAX));
+                    const nextCons = Math.min(localOct, this.brConsolidation[bId] + bonus);
                     this.brConsolidation[bId] = nextCons;
-                    if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+                    if (!isPerm && nextCons >= localOct) {
                         this.brFlags[bId] |= FLAG_PERMANENT;
+                        this.brConsolidation[bId] = localOct;
                         this.permanentBranches++;
                     }
                 } else if (!isPerm) {
-                    if (this.brTrust[bId] > 1) this.brTrust[bId]--;
-                    if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < TRUST_INIT) {
+                    if (this.brVitality[bId] > 1) this.brVitality[bId]--;
+                    this.brTrust[bId] = Math.min(TRUST_MAX, Math.round(this.brVitality[bId] / Math.max(1, localOct * 2) * TRUST_MAX));
+                    if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < localOct >> 1) {
                         this.brConsolidation[bId]--;
                     }
                 }
             }
         }
+        this.sweepStarvedBranches();
         const tmp = this.waveCur;
         this.waveCur = this.waveNext;
         this.waveNext = tmp;
@@ -3399,17 +3547,22 @@ class WaveSoANetwork {
         const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
         this.lastAvgSurprise = curAvg;
         this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
-        const progress = Math.max(0, this.prevAvgSurprise - curAvg);
-        const spike = Math.max(0, curAvg - this.prevAvgSurprise);
+        const prevAvg = this.prevAvgSurprise;
+        const progress = Math.max(0, prevAvg - curAvg);
+        const surge = Math.max(0, curAvg - prevAvg);
         this.prevAvgSurprise = curAvg;
         const clamp01 = (v)=>v < 0 ? 0 : v > 1 ? 1 : v;
-        const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
-        this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
-        const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + this.chron.beatRate * 0.25 + (externalCortisol > 0.35 ? 0.375 : 0);
-        this.chemicals.adrenaline = clamp01(this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0));
-        const unresolved = curAvg > 0.25 && progress <= 0.005 ? curAvg : 0;
-        this.chemicals.cortisol = clamp01(this.chemicals.cortisol * (7 / OCTAVE) + (unresolved + externalCortisol) * (1 / OCTAVE) + externalCortisol * 0.25);
-        this.chemicals.calm = clamp01((1 - curAvg) * (1 - this.chemicals.adrenaline * 0.75) * (1 - this.chemicals.cortisol * 0.5));
+        const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
+        const rawDopa = clamp01(fracDrop + (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) + externalDopamine);
+        this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.5 + rawDopa * 0.5);
+        const fracSurge = 1 - prevAvg > 1e-6 ? surge / (1 - prevAvg) : 0;
+        const rawAdren = clamp01(Math.max(fracSurge, this.chron.beatRate, polarityFlip ? 1 : 0, externalCortisol));
+        this.chemicals.adrenaline = clamp01(this.chemicals.adrenaline * 0.5 + rawAdren * 0.5);
+        const isStalled = curAvg > 1 / OCTAVE && progress === 0;
+        this.cortisolStallBits = ((this.cortisolStallBits << 1 | (isStalled ? 1 : 0)) & 0xff) >>> 0;
+        const stallRatio = popcount32(this.cortisolStallBits) / OCTAVE;
+        this.chemicals.cortisol = clamp01(Math.max(stallRatio * curAvg, externalCortisol));
+        this.chemicals.calm = clamp01(this.chron.lockRatio * (1 - curAvg));
         this.memory.pushContext(worldHash.lo, this.slowLayerSig);
         const activeMotorId = bestFiredMotorId !== -1 ? bestFiredMotorId : this.totalMotorFires === 0 ? bestAnyMotorId : -1;
         if (activeMotorId !== -1) {
@@ -3435,11 +3588,11 @@ class WaveSoANetwork {
         this.termChronBeatBits[tId] = ((this.termChronBeatBits[tId] << 1 | (flipped ? 1 : 0)) & 0xff) >>> 0;
         if (flipped) {
             this.termChronAge[tId] = 0;
-        } else if (totalDiff <= 2 || prevPol * instPol >= 0) {
+        } else if (totalDiff === 0 || prevPol * instPol >= 0) {
             const curAge = this.termChronAge[tId];
             if (curAge < 65535) this.termChronAge[tId] = curAge + 1;
         }
-        const smoothedPol = Math.round(prevPol * 0.625 + instPol * 0.375);
+        const smoothedPol = Math.round((prevPol * (OCTAVE - 1) + instPol) / OCTAVE);
         this.termChronPol[tId] = Math.max(-OCTAVE_SQ, Math.min(OCTAVE_SQ, smoothedPol));
         this.termPrevMask[tId] = arrMask >>> 0;
     }
@@ -3452,26 +3605,31 @@ class WaveSoANetwork {
         const resTot = plusBits + minusBits;
         const instPol = resTot > 0 ? (plusBits - minusBits) / resTot : 0;
         const opponentReturn = this.prevWorldDiff > 0 && wDiff > 0 && (wEx & this.prevWorldDf) !== 0;
-        const polReversed = this.prevGlobalPol * instPol < -0.05;
+        const polReversed = this.prevGlobalPol * instPol < 0;
         const beatHit = this.tick > 1 && (polarityFlip || opponentReturn || polReversed);
         this.chronBeatBits = ((this.chronBeatBits << 1 | (beatHit ? 1 : 0)) & 0xff) >>> 0;
         const beatRate = popcount32(this.chronBeatBits) / OCTAVE;
         if (beatHit) {
             this.chronSettlingTicks = 0;
-        } else if (wDiff === 0 || this.lastCascadeSurprise <= 0.125) {
+        } else if (wDiff === 0 || this.lastCascadeSurprise === 0) {
             this.chronSettlingTicks = Math.min(65535, this.chronSettlingTicks + 1);
         } else {
             this.chronSettlingTicks = Math.max(0, this.chronSettlingTicks - 1);
         }
         const lockRatio = Math.min(1, this.chronSettlingTicks / OCTAVE);
-        const smoothedPol = this.chron.polarity * 0.625 + instPol * 0.375;
+        const smoothedPol = (this.chron.polarity * (OCTAVE - 1) + instPol) / OCTAVE;
         let regime = 'SEARCH';
-        if (beatRate >= 3 / OCTAVE) {
-            regime = 'OPPONENT_BEAT';
-        } else if (lockRatio >= 0.5 && beatRate < 2 / OCTAVE && this.lastCascadeSurprise <= 0.25) {
-            regime = 'FAINT_OVERLAP';
-        } else if (beatRate < 3 / OCTAVE && (Math.abs(smoothedPol) >= 0.15 || this.lastLayer0Surprise > 0.25)) {
-            regime = 'CONTRAST';
+        if (this.tick >= OCTAVE) {
+            const overlapScore = lockRatio * (1 - this.lastCascadeSurprise);
+            const beatingScore = beatRate;
+            const contrastScore = (1 - beatRate) * Math.abs(smoothedPol);
+            if (beatingScore >= overlapScore && beatingScore >= contrastScore && beatingScore > 0) {
+                regime = 'OPPONENT_BEAT';
+            } else if (overlapScore >= contrastScore && overlapScore > 0) {
+                regime = 'FAINT_OVERLAP';
+            } else {
+                regime = 'CONTRAST';
+            }
         }
         this.chron.lockRatio = lockRatio;
         this.chron.beatRate = beatRate;
@@ -3485,13 +3643,17 @@ class WaveSoANetwork {
     }
     findWinnerBranch(tId) {
         let cur = this.termFirstIn[tId];
+        let fallback = -1;
         let hops = 0;
         while(cur !== -1 && hops < 32){
-            if (this.brFlags[cur] & FLAG_WINNER) return cur;
+            if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+                if (fallback === -1) fallback = cur;
+                if (this.brFlags[cur] & FLAG_WINNER) return cur;
+            }
             cur = this.brNextIn[cur];
             hops++;
         }
-        return this.termFirstIn[tId];
+        return fallback;
     }
     scoreBranchReceiptInhibit(bId, targetMask, targetBuf, targetOff = 0, targetLen = 0) {
         const rel = computeRelativeSurprise(this.brOutMask[bId], targetMask);
@@ -3543,16 +3705,18 @@ class WaveSoANetwork {
         let secondTrust = -1;
         let hops = 0;
         while(cur !== -1 && hops < 32){
-            const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
-            const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
-            if (tr > bestTrust) {
-                secondTrust = bestTrust;
-                secondId = bestId;
-                bestTrust = tr;
-                bestId = cur;
-            } else if (tr > secondTrust) {
-                secondTrust = tr;
-                secondId = cur;
+            if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+                const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
+                const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
+                if (tr > bestTrust) {
+                    secondTrust = bestTrust;
+                    secondId = bestId;
+                    bestTrust = tr;
+                    bestId = cur;
+                } else if (tr > secondTrust) {
+                    secondTrust = tr;
+                    secondId = cur;
+                }
             }
             cur = this.brNextIn[cur];
             hops++;
@@ -3574,25 +3738,28 @@ class WaveSoANetwork {
     resolveConvergentTerminal(tId) {
         const bId = this.termFirstIn[tId];
         if (bId === -1) return;
-        let bestId = bId;
-        let bestRatio = this.brSurpriseRatio[bId];
-        let bestErr = this.brSurpriseBits[bId];
-        let bestTrust = this.brTrust[bId];
+        let bestId = -1;
+        let bestRatio = 255;
+        let bestErr = 255;
+        let bestVit = -1;
         let cur = bId;
         let hops = 0;
         while(cur !== -1 && hops < 32){
-            const rFixed = this.brSurpriseRatio[cur];
-            const err = this.brSurpriseBits[cur];
-            const tr = this.brTrust[cur];
-            if (rFixed < bestRatio || rFixed === bestRatio && tr > bestTrust) {
-                bestRatio = rFixed;
-                bestErr = err;
-                bestTrust = tr;
-                bestId = cur;
+            if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+                const rFixed = this.brSurpriseRatio[cur];
+                const err = this.brSurpriseBits[cur];
+                const vit = this.brVitality[cur];
+                if (bestId === -1 || rFixed < bestRatio || rFixed === bestRatio && vit > bestVit) {
+                    bestRatio = rFixed;
+                    bestErr = err;
+                    bestVit = vit;
+                    bestId = cur;
+                }
             }
             cur = this.brNextIn[cur];
             hops++;
         }
+        if (bestId === -1) return;
         const targetMask = this.termPredMask[tId];
         const bestExcess = inhibit32(this.brOutMask[bestId], targetMask);
         const bestDeficit = inhibit32(targetMask, this.brOutMask[bestId]);
@@ -3600,7 +3767,6 @@ class WaveSoANetwork {
         this.termSurpriseBits[tId] = bestErr;
         const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
         const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
-        const dopaMult = 1 + Math.round(this.chemicals.dopamine * 2);
         const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestRatio > 3 * OCTAVE && (this.tick & OCTAVE - 1) === 0) {
             const bLen = this.brOutLen[bestId];
@@ -3608,71 +3774,100 @@ class WaveSoANetwork {
             this.termPredLen[tId] = bLen;
             this.termPredMask[tId] = this.brOutMask[bestId];
         }
-        cur = bId;
+        const isLoneDeadEnd = this.termRole[tId] === ROLE_CRYSTALLIZED && this.termFanIn[tId] <= 1 && this.termFirstOut[tId] === -1;
+        cur = this.termFirstIn[tId];
         hops = 0;
         while(cur !== -1 && hops < 32){
+            const nextCur = this.brNextIn[cur];
+            if ((this.brFlags[cur] & FLAG_ALIVE) === 0) {
+                cur = nextCur;
+                hops++;
+                continue;
+            }
             const isPerm = (this.brFlags[cur] & FLAG_PERMANENT) !== 0;
+            const localOct = Math.min(255, localOctaveForDepth(this.brZ[cur]));
+            const maxVit = Math.min(255, localOct * 2);
             if (cur === bestId) {
                 this.brFlags[cur] |= FLAG_WINNER;
                 this.brEligibility[cur] = OCTAVE;
-                if (bestRatio <= OCTAVE) {
-                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
-                    const gain = ((bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2) * dopaMult;
-                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
+                const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
+                if (bestRatio <= harmonicCut) {
+                    const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus;
+                    const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
+                    this.brVitality[cur] = nextVit;
+                    const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
                     this.brConsolidation[cur] = nextCons;
-                    if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
+                    if (!isPerm && nextCons >= localOct) {
                         this.brFlags[cur] |= FLAG_PERMANENT;
-                        this.brConsolidation[cur] = CONSOLIDATION_THRESHOLD;
+                        this.brConsolidation[cur] = localOct;
                         this.permanentBranches++;
                     }
-                } else if (bestRatio <= 3 * OCTAVE) {
-                    this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
-                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1) * dopaMult);
+                } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
+                    this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
+                    const nextCons = Math.min(localOct, this.brConsolidation[cur] + 1);
                     this.brConsolidation[cur] = nextCons;
-                    if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+                    if (!isPerm && nextCons >= localOct) {
                         this.brFlags[cur] |= FLAG_PERMANENT;
+                        this.brConsolidation[cur] = localOct;
                         this.permanentBranches++;
                     }
                 } else if (!isPerm) {
-                    this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 1);
-                    if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+                    if (this.brVitality[cur] > 0) this.brVitality[cur]--;
+                    if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
                         this.brConsolidation[cur]--;
                     }
+                    if (isLoneDeadEnd && this.brVitality[cur] === 0) {
+                        this.pruneBranch(cur);
+                        cur = nextCur;
+                        hops++;
+                        continue;
+                    }
                 }
+                this.brTrust[cur] = Math.min(TRUST_MAX, Math.round(this.brVitality[cur] / Math.max(1, maxVit) * TRUST_MAX));
             } else {
                 this.brFlags[cur] &= ~FLAG_WINNER;
                 if (isPerm) {
+                    this.brVitality[cur] = Math.max(localOct, this.brVitality[cur]);
                     this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
                 } else {
                     const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
-                    if (deltaRatio > 0) {
-                        const decay = deltaRatio > OCTAVE * 2 ? 2 : 1;
-                        this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
-                        if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+                    if (deltaRatio > 0 || this.brSurpriseRatio[cur] > OCTAVE) {
+                        if (this.brVitality[cur] > 0) this.brVitality[cur]--;
+                        if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
                             this.brConsolidation[cur]--;
                         }
                     }
+                    this.brTrust[cur] = Math.min(TRUST_MAX, Math.round(this.brVitality[cur] / Math.max(1, maxVit) * TRUST_MAX));
                     const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
-                    if (!isFrozen && this.brTrust[cur] <= this.pruneThreshold && (this.tick + cur & OCTAVE - 1) === 0) {
-                        let nextG;
-                        if (this.rng() >= noveltyFloor) {
-                            const edit = synthesizeDirectedOperatorFromBuf(this.brOutSyms, bestId * WORD_STRIDE, this.brOutLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], bestExcess, bestDeficit);
-                            const srcId = this.brSrc[bestId];
-                            nextG = chiralCoordinateDescent(this.termArrSyms, srcId * WORD_STRIDE, this.termArrLen[srcId], this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], targetMask, maxLenForDepth(this.brZ[cur]), edit);
+                    if (!isFrozen && this.brVitality[cur] === 0) {
+                        if (this.brRewrites[cur] < 1) {
+                            let nextG;
+                            if (this.rng() >= noveltyFloor) {
+                                const edit = synthesizeDirectedOperatorFromBuf(this.brOutSyms, bestId * WORD_STRIDE, this.brOutLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], bestExcess, bestDeficit);
+                                const srcId = this.brSrc[bestId];
+                                nextG = chiralCoordinateDescent(this.termArrSyms, srcId * WORD_STRIDE, this.termArrLen[srcId], this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], targetMask, maxLenForDepth(this.brZ[cur]), edit);
+                            } else {
+                                nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
+                            }
+                            this.brGenomeLo[cur] = nextG.lo;
+                            this.brGenomeHi[cur] = nextG.hi;
+                            this.brGenomeLen[cur] = nextG.len;
+                            this.brVitality[cur] = Math.min(255, localOct * 2);
+                            this.brTrust[cur] = TRUST_INIT;
+                            this.brConsolidation[cur] = 0;
+                            this.brEligibility[cur] = 0;
+                            this.brRewrites[cur]++;
+                            this.prunedCount++;
                         } else {
-                            nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
+                            this.pruneBranch(cur);
+                            cur = nextCur;
+                            hops++;
+                            continue;
                         }
-                        this.brGenomeLo[cur] = nextG.lo;
-                        this.brGenomeHi[cur] = nextG.hi;
-                        this.brGenomeLen[cur] = nextG.len;
-                        this.brTrust[cur] = TRUST_INIT;
-                        this.brConsolidation[cur] = 0;
-                        this.brEligibility[cur] = 0;
-                        this.prunedCount++;
                     }
                 }
             }
-            cur = this.brNextIn[cur];
+            cur = nextCur;
             hops++;
         }
     }
@@ -3743,7 +3938,9 @@ class WaveSoANetwork {
         let cur = this.termFirstIn[id];
         let hops = 0;
         while(cur !== -1 && hops < 16){
-            incomingBranchIds.push(cur);
+            if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+                incomingBranchIds.push(cur);
+            }
             cur = this.brNextIn[cur];
             hops++;
         }
@@ -3798,15 +3995,18 @@ class WaveSoANetwork {
     }
     setBranchPermanent(id, locked) {
         if (id < 0 || id >= this.branchCount) return;
+        if ((this.brFlags[id] & FLAG_ALIVE) === 0) return;
+        const localOct = Math.min(255, localOctaveForDepth(this.brZ[id]));
         const wasPerm = (this.brFlags[id] & FLAG_PERMANENT) !== 0;
         if (locked && !wasPerm) {
             this.brFlags[id] |= FLAG_PERMANENT;
-            this.brConsolidation[id] = Math.max(CONSOLIDATION_THRESHOLD, this.brConsolidation[id]);
+            this.brConsolidation[id] = Math.max(localOct, this.brConsolidation[id]);
+            this.brVitality[id] = Math.max(localOct, this.brVitality[id]);
             this.brTrust[id] = Math.max(TRUST_PERM_FLOOR, this.brTrust[id]);
             this.permanentBranches++;
         } else if (!locked && wasPerm) {
             this.brFlags[id] &= ~FLAG_PERMANENT;
-            this.brConsolidation[id] = OCTAVE_SQ >> 2;
+            this.brConsolidation[id] = localOct >> 1;
             this.permanentBranches = Math.max(0, this.permanentBranches - 1);
         }
     }
@@ -3814,13 +4014,16 @@ class WaveSoANetwork {
         for(let i = 0; i < this.motorPortIds.length; i++){
             let cur = this.termFirstIn[this.motorPortIds[i]];
             while(cur !== -1){
-                if (this.brFlags[cur] & FLAG_WINNER) {
+                if ((this.brFlags[cur] & FLAG_ALIVE) !== 0 && (this.brFlags[cur] & FLAG_WINNER) !== 0) {
                     return this.inspectBranch(cur);
                 }
                 cur = this.brNextIn[cur];
             }
         }
-        return this.branchCount > 0 ? this.inspectBranch(0) : null;
+        for(let b = 0; b < this.branchCount; b++){
+            if ((this.brFlags[b] & FLAG_ALIVE) !== 0) return this.inspectBranch(b);
+        }
+        return null;
     }
     getInternalWorldSnapshot(maxTerminals = 49) {
         const layers = [];
@@ -3976,7 +4179,7 @@ class WaveSoANetwork {
             for(let b = 0; b < 8; b++)centroid += b * bandWeights[b];
             const avgPlace = total > 0 ? placeSum / total : 0;
             const slope = total > 1 ? Math.max(-1, Math.min(1, slopeRaw / (total - 1))) : 0;
-            const placeScale = Math.pow(1.26, avgPlace);
+            const placeScale = Math.pow(2, avgPlace / OCTAVE);
             const chronLock = Math.min(1, this.termChronAge[mid] / OCTAVE);
             const chronBeat = popcount32(this.termChronBeatBits[mid]) / OCTAVE;
             const chronPolarity = this.termChronPol[mid] / OCTAVE_SQ;
@@ -3999,9 +4202,9 @@ class WaveSoANetwork {
     }
     getStats() {
         const wordArenaAllocated = (this.termWordCap * 2 + this.brWordCap) * WORD_STRIDE;
-        const wordArenaUsed = (this.termCount * 2 + this.branchCount) * WORD_STRIDE;
+        const wordArenaUsed = (this.termCount * 2 + this.aliveBranchCount) * WORD_STRIDE;
         const brainBytesAllocated = this.maxNodes * (42 + 36) + wordArenaAllocated;
-        const brainBytesUsed = this.termCount * 42 + this.branchCount * 36 + wordArenaUsed;
+        const brainBytesUsed = this.termCount * 42 + this.aliveBranchCount * 36 + wordArenaUsed;
         const depthProfile = [];
         for(let idx = 0; idx < LAYER_COUNT; idx++){
             const z = idx + LAYER_MIN;
@@ -4018,6 +4221,8 @@ class WaveSoANetwork {
             tick: this.tick,
             terminalCount: this.termCount,
             branchCount: this.branchCount,
+            aliveBranches: this.aliveBranchCount,
+            recycledSlots: this.freeBranchCount,
             maxCapacity: this.maxNodes,
             activeBranches: this.activeBranchCount,
             wavefrontSize: this.waveCurCount,
@@ -4025,6 +4230,7 @@ class WaveSoANetwork {
             frozenBranches: this.frozenBranches,
             permanentBranches: this.permanentBranches,
             prunedCount: this.prunedCount,
+            structuralPrunedCount: this.structuralPrunedCount,
             crystallizedCount: this.crystallizedCount,
             snappedCount: this.snappedCount,
             brainBytesAllocated: brainBytesAllocated + memStats.ramBytes,
@@ -5056,16 +5262,17 @@ const BASE8_RATIOS = [
     1.875,
     2.0
 ];
-function computeMotorResonatorParams(profile, carrierHz = 440) {
+function computeMotorResonatorParams(profile, carrierHz = 440, tickHz = 10) {
     const idx = profile.index & 7;
     const baseF = carrierHz * BASE8_RATIOS[idx];
-    const centroidShift = 1 + (profile.centroid - 3.5) * 0.045;
-    const polarityShift = 1 + profile.chronPolarity * 0.09;
-    const freqHz = Math.max(200, Math.min(5600, baseF * profile.placeScale * centroidShift * polarityShift));
-    const q = Math.max(1.8, Math.min(14.0, 2.4 + profile.chronLock * 9.6 - profile.chronBeat * 1.5));
-    const burstSec = Math.max(0.14, Math.min(0.32, 0.20 + profile.chronLock * 0.09 - profile.chronBeat * 0.05));
-    const gain = Math.max(0.08, Math.min(0.65, 0.22 + profile.charge * 0.24 + (profile.fired ? 0.16 : 0)));
-    const pan = (idx / 7 * 2 - 1) * 0.7;
+    const centroidShift = Math.pow(2, (profile.centroid - 3.5) / 8);
+    const polarityShift = Math.pow(2, profile.chronPolarity / 8);
+    const freqHz = Math.max(carrierHz * 0.5, Math.min(carrierHz * 8, baseF * profile.placeScale * centroidShift * polarityShift));
+    const q = Math.pow(2, 1 + 2 * profile.chronLock - profile.chronBeat);
+    const basePeriod = Math.max(0.08, Math.min(0.32, 1 / Math.max(1, tickHz)));
+    const burstSec = Math.max(0.06, Math.min(0.4, basePeriod * (1 + 0.5 * profile.chronLock - 0.25 * profile.chronBeat)));
+    const gain = Math.max(0.125, Math.min(0.75, 0.25 + profile.charge * 0.25 + (profile.fired ? 0.25 : 0)));
+    const pan = (idx / 7 * 2 - 1) * 0.75;
     return {
         index: idx,
         freqHz,
@@ -5089,6 +5296,7 @@ class Layer0AudioSynth {
     enabled = false;
     mode = 'resonance';
     carrierHz = 440;
+    tickHz = 10;
     wetMix = 0.85;
     lastBurstCount = 0;
     lastBurstAt = 0;
@@ -5215,7 +5423,8 @@ class Layer0AudioSynth {
         if (!ctx) return;
         this.ensureResonanceBank(ctx);
         const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (!force && nowMs - this.lastBurstAt < 145) return;
+        const minGapMs = Math.max(75, Math.min(250, 1000 / Math.max(1, this.tickHz)));
+        if (!force && nowMs - this.lastBurstAt < minGapMs) return;
         const firing = profiles.filter((p)=>p.fired);
         const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 4) : [];
         if (activeSet.length === 0) return;
@@ -5268,7 +5477,7 @@ class Layer0AudioSynth {
             const filt = this.motorFilters[m];
             const gate = this.motorGates[m];
             if (!filt || !gate) continue;
-            const params = computeMotorResonatorParams(p, this.carrierHz);
+            const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
             if (params.burstSec > maxDur) maxDur = params.burstSec;
             filt.frequency.cancelScheduledValues(now);
             filt.frequency.setTargetAtTime(params.freqHz, now, 0.012);
@@ -5295,14 +5504,14 @@ class Layer0AudioSynth {
         const normScale = 1 / Math.sqrt(chosen.length);
         for(let i = 0; i < chosen.length; i++){
             const p = chosen[i];
-            const params = computeMotorResonatorParams(p, this.carrierHz);
+            const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
             const dur = params.burstSec;
             const filt = ctx.createBiquadFilter();
             filt.type = 'bandpass';
             filt.Q.setValueAtTime(Math.min(10, params.q * 0.75), now);
             filt.frequency.setValueAtTime(params.freqHz, now);
-            const bend = Math.pow(2, Math.max(-0.28, Math.min(0.28, p.slope * 0.22)));
-            filt.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(5600, params.freqHz * bend)), now + dur);
+            const bend = Math.pow(2, Math.max(-0.25, Math.min(0.25, p.slope * 0.25)));
+            filt.frequency.exponentialRampToValueAtTime(Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, params.freqHz * bend)), now + dur);
             const env = ctx.createGain();
             const peak = Math.min(0.32, params.gain * 0.46 * normScale);
             env.gain.setValueAtTime(0.0001, now);
@@ -5315,16 +5524,16 @@ class Layer0AudioSynth {
             const osc1 = ctx.createOscillator();
             osc1.type = 'triangle';
             osc1.frequency.setValueAtTime(params.freqHz, now);
-            osc1.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(5600, params.freqHz * bend)), now + dur);
+            osc1.frequency.exponentialRampToValueAtTime(Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, params.freqHz * bend)), now + dur);
             let domBand = 0;
             for(let b = 1; b < 8; b++){
                 if ((p.bandWeights[b] ?? 0) > (p.bandWeights[domBand] ?? 0)) domBand = b;
             }
             const osc2 = ctx.createOscillator();
             osc2.type = 'sine';
-            const f2 = Math.min(6000, this.bandHz(domBand) * p.placeScale * (1 + p.chronPolarity * 0.06));
+            const f2 = Math.min(this.carrierHz * 8, this.bandHz(domBand) * p.placeScale * Math.pow(2, p.chronPolarity / 8));
             osc2.frequency.setValueAtTime(f2, now);
-            osc2.frequency.exponentialRampToValueAtTime(Math.max(220, Math.min(6000, f2 * bend)), now + dur);
+            osc2.frequency.exponentialRampToValueAtTime(Math.max(this.carrierHz * 0.5, Math.min(this.carrierHz * 8, f2 * bend)), now + dur);
             const mix2 = ctx.createGain();
             mix2.gain.setValueAtTime(0.45, now);
             osc1.connect(filt);
@@ -5384,7 +5593,7 @@ class Layer0AudioSynth {
             weights,
             slope,
             centroid,
-            placeScale: Math.pow(1.26, avgPlace)
+            placeScale: Math.pow(2, avgPlace / 8)
         };
     }
     playShortPdmBurst(ctx, scanline) {
@@ -5461,7 +5670,7 @@ function extractSelfFramed8Ratios(rawValues, bipolar = false) {
             flat: true
         };
     }
-    const relFloor = peak * 0.05;
+    const relFloor = peak / 64;
     let lo = -1;
     let hi = -1;
     for(let i = 0; i < n; i++){
@@ -5558,7 +5767,7 @@ function encodeWaveformToWaveWord(rawValues, prevRatios, opts = {}) {
 }
 function encodeRatiosToWaveWord(inputRatios, prevRatios, opts = {}, supportSpan = 1, isFlat = false) {
     const budget = Math.max(3, Math.min(64, opts.symbolBudget ?? 16));
-    const minRatio = opts.minBandRatio ?? 0.065;
+    const minRatio = opts.minBandRatio ?? 1 / 16;
     const splitValleys = opts.splitValleys ?? true;
     let sum = 0;
     const raw = [
@@ -5617,7 +5826,7 @@ function encodeRatiosToWaveWord(inputRatios, prevRatios, opts = {}, supportSpan 
             slope = centroid - prevCentroid;
         }
     }
-    if (Math.abs(slope) < 0.025) {
+    if (Math.abs(slope) < 1 / 64) {
         const lowHalf = ratios[0] + ratios[1] + ratios[2] + ratios[3];
         const highHalf = ratios[4] + ratios[5] + ratios[6] + ratios[7];
         slope = (highHalf - lowHalf) * 0.5;
@@ -5677,7 +5886,7 @@ function encodeRatiosToWaveWord(inputRatios, prevRatios, opts = {}, supportSpan 
         let gapRun = 0;
         for(let b = 0; b < 8; b++){
             if (counts[b] > 0) {
-                const isLocalValley = b > 0 && b < 7 && ratios[b] < ratios[b - 1] * 0.72 && ratios[b] < ratios[b + 1] * 0.72;
+                const isLocalValley = b > 0 && b < 7 && Math.min(ratios[b - 1], ratios[b + 1]) - ratios[b] > 1 / 16;
                 if (cur.length > 0 && (gapRun >= 1 || isLocalValley) && groups.length < 2) {
                     groups.push(makeGroupDelta(cur, ratios, prevRatios));
                     cur = [];
@@ -6588,6 +6797,8 @@ class WaveHybridRenderer {
         const maxY = 0.5 - opts.panY / opts.zoom + halfSpanY;
         for(let i = 0; i < total && segs < MAX_GL_SEGMENTS; i += step){
             const bId = useActive ? net.activeBranchIds[i] : i;
+            const flags = brFlags[bId];
+            if ((flags & FLAG_ALIVE) === 0) continue;
             if (Math.abs(brZ[bId]) > opts.maxDepthFilter) continue;
             const sId = brSrc[bId];
             const dId = brDst[bId];
@@ -6598,7 +6809,6 @@ class WaveHybridRenderer {
             if (x0 < minX && x1 < minX || x0 > maxX && x1 > maxX || y0 < minY && y1 < minY || y0 > maxY && y1 > maxY) {
                 continue;
             }
-            const flags = brFlags[bId];
             const surp = brSurp[bId];
             const pulse = net.brPulse[bId];
             let r = 0;
@@ -6673,10 +6883,11 @@ class WaveHybridRenderer {
         ctx.lineWidth = 1.25;
         for(let i = 0; i < total && drawn < cap; i += step){
             const bId = useActive ? net.activeBranchIds[i] : i;
+            const flags = net.brFlags[bId];
+            if ((flags & FLAG_ALIVE) === 0) continue;
             if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
             const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
             const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
-            const flags = net.brFlags[bId];
             ctx.strokeStyle = flags & FLAG_PERMANENT || flags & FLAG_WINNER || flags & FLAG_FROZEN ? '#00B800' : net.brSurpriseBits[bId] >= 8 ? '#FF0000' : '#0000FF';
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
@@ -6720,7 +6931,7 @@ class WaveHybridRenderer {
         if (opts.showGlyphs) {
             const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
             let shown = 0;
-            if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount) {
+            if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount && (net.brFlags[opts.selectedBranchId] & FLAG_ALIVE) !== 0) {
                 this.drawBranchWithGlyphs(ctx, W, H, net, opts.selectedBranchId, opts, true);
                 shown++;
             }
@@ -6729,6 +6940,7 @@ class WaveHybridRenderer {
             for(let i = 0; i < activeN && shown < maxGlyphBranches; i += stride){
                 const bId = net.activeBranchIds[i];
                 if (bId === opts.selectedBranchId) continue;
+                if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
                 if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
                 if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
                 const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
@@ -7089,6 +7301,7 @@ class WaveHybridRenderer {
         const stride = activeN > 4000 ? Math.ceil(activeN / 4000) : 1;
         for(let i = 0; i < activeN; i += stride){
             const bId = net.activeBranchIds[i];
+            if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
             if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
             const dId = net.brDst[bId];
             const p1 = this.worldToScreen(net.termX[dId], net.termY[dId], W, H, opts);
@@ -7633,7 +7846,7 @@ function mountWaveCpuV2(root) {
                   <div id="statHubs" class="stat-val">--</div>
                 </div>
                 <div class="stat-box">
-                  <div class="stat-label">PERM / FRZ</div>
+                  <div class="stat-label">PERM / PRN</div>
                   <div id="statFrozen" class="stat-val">--</div>
                 </div>
               </div>
@@ -7660,12 +7873,12 @@ function mountWaveCpuV2(root) {
                 <button type="button" class="retro-btn cap-btn" data-cap="1000000">1M</button>
               </div>
               <div class="slider-row">
-                <span title="Fan-in Snap Radius (3/8 R)">SNAP R</span>
-                <input id="snapSlider" type="range" min="15" max="95" value="47" />
-                <span id="snapVal" class="badge-tag">0.047</span>
+                <span title="Port Arc Snap Radius (2πR / 16)">SNAP R</span>
+                <input id="snapSlider" type="range" min="15" max="95" value="49" />
+                <span id="snapVal" class="badge-tag">0.049</span>
               </div>
               <div class="slider-row">
-                <span title="Growth per Tick">GROW/T</span>
+                <span title="Max Residual-Driven Growth per Tick">GROW/T</span>
                 <input id="growthSlider" type="range" min="0" max="60" value="7" />
                 <span id="growthVal" class="badge-tag">+7</span>
               </div>
@@ -7779,6 +7992,7 @@ function mountWaveCpuV2(root) {
     let running = true;
     let autoSong = false;
     let tickHz = 10;
+    audio.tickHz = tickHz;
     let worldString = 'ABC CBA A.3';
     let geomMode = 'radial';
     let aluOp = 'XOR';
@@ -8179,7 +8393,7 @@ function mountWaveCpuV2(root) {
     }
     function updateUI() {
         root.querySelector('#tickBadge').textContent = `T ${String(lastStats.tick).padStart(4, '0')}`;
-        root.querySelector('#hudTopLeft').textContent = `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.branchCount)} / ${fmtNum(lastStats.maxCapacity)}`;
+        root.querySelector('#hudTopLeft').textContent = `${fmtNum(lastStats.terminalCount)} · ${fmtNum(lastStats.aliveBranches)} br${lastStats.structuralPrunedCount > 0 ? ` · -${fmtNum(lastStats.structuralPrunedCount)}` : ''} / ${fmtNum(lastStats.maxCapacity)}`;
         root.querySelector('#hudBottomRight').textContent = `${renderOpts.zoom.toFixed(1)}x · INH ${(lastStats.avgSurprise * 100).toFixed(0)}%`;
         updateWorldAudioHud();
         if (activePage === 'mind') {
@@ -8322,9 +8536,9 @@ function mountWaveCpuV2(root) {
                 badge.className = 'badge-tag badge-b';
             }
             root.querySelector('#statRam').textContent = `${fmtBytes(lastStats.brainBytesUsed)} / ${fmtBytes(lastStats.brainBytesAllocated)}`;
-            root.querySelector('#statCounts').textContent = `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.branchCount)}`;
+            root.querySelector('#statCounts').textContent = `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.aliveBranches)} live`;
             root.querySelector('#statHubs').textContent = `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
-            root.querySelector('#statFrozen').textContent = `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
+            root.querySelector('#statFrozen').textContent = `${fmtNum(lastStats.permanentBranches)} perm · -${fmtNum(lastStats.structuralPrunedCount)} prn (${fmtNum(lastStats.recycledSlots)} rec)`;
             const errCascadeEl = root.querySelector('#errCascadeVal');
             if (errCascadeEl) {
                 errCascadeEl.textContent = `L0 ${Math.round(lastStats.layer0Surprise * 100)}% → ±64 ${Math.round(lastStats.cascadeSurprise * 100)}%`;
@@ -8396,7 +8610,8 @@ function mountWaveCpuV2(root) {
             const hex = genomeToHex(b.genomeLo, b.genomeHi, b.genomeLen);
             const { trace } = evaluateGenome(b.genomeLo, b.genomeHi, b.genomeLen, 'A');
             const isPerm = Boolean(b.flags & FLAG_PERMANENT);
-            const consolPct = Math.min(100, Math.round(b.consolidation / CONSOLIDATION_THRESHOLD * 100));
+            const localOct = localOctaveForDepth(b.z);
+            const consolPct = Math.min(100, Math.round(b.consolidation / Math.max(1, localOct) * 100));
             if (togglePermBtn) {
                 togglePermBtn.disabled = false;
                 togglePermBtn.innerHTML = isPerm ? `${ICO.unlock} UNLOCK` : `${ICO.lock} LOCK`;
@@ -8474,8 +8689,8 @@ function mountWaveCpuV2(root) {
         <div class="trace-row"><span>INH &rho;<sub>s</sub></span><strong style="color:${b.surpriseBits === 0 ? '#00B800' : '#FF0000'}">${rhoPct}% (${b.surpriseBits}b)</strong></div>
         <div class="trace-row"><span>TRUST / ELIG</span><strong>T${b.trust}/${TRUST_MAX} · E${b.eligibility}/${OCTAVE}</strong></div>
         <div class="trace-row">
-          <span>LOCK</span>
-          <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${CONSOLIDATION_THRESHOLD})`}</strong>
+          <span>LOCK (1 OCT)</span>
+          <strong>${isPerm ? '100% LOCKED' : `${consolPct}% (${b.consolidation}/${localOct})`}</strong>
         </div>
         <div class="consol-track"><div class="consol-fill" style="width:${isPerm ? 100 : consolPct}%;background:${isPerm ? '#000000' : '#00B800'};"></div></div>
         <div style="margin-top:6px;padding-top:6px;border-top:1.5px dashed #000;max-height:142px;overflow-y:auto;">
@@ -9086,6 +9301,7 @@ function mountWaveCpuV2(root) {
     const speedSlider = root.querySelector('#speedSlider');
     speedSlider.addEventListener('input', ()=>{
         tickHz = parseInt(speedSlider.value, 10);
+        audio.tickHz = tickHz;
         root.querySelector('#speedVal').textContent = `${tickHz} Hz`;
     });
     root.querySelectorAll('.cap-btn').forEach((btn)=>{

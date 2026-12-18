@@ -15,6 +15,7 @@ import {
 } from './grammar.ts';
 import type { BitBoardEngine, BoardViewMode } from './bitboard.ts';
 import {
+  FLAG_ALIVE,
   FLAG_FROZEN,
   FLAG_PERMANENT,
   FLAG_WINNER,
@@ -452,6 +453,8 @@ export class WaveHybridRenderer {
 
     for (let i = 0; i < total && segs < MAX_GL_SEGMENTS; i += step) {
       const bId = useActive ? net.activeBranchIds[i] : i;
+      const flags = brFlags[bId];
+      if ((flags & FLAG_ALIVE) === 0) continue;
       if (Math.abs(brZ[bId]) > opts.maxDepthFilter) continue;
 
       const sId = brSrc[bId];
@@ -470,7 +473,6 @@ export class WaveHybridRenderer {
         continue;
       }
 
-      const flags = brFlags[bId];
       const surp = brSurp[bId];
       const pulse = net.brPulse[bId];
       let r = 0;
@@ -560,10 +562,11 @@ export class WaveHybridRenderer {
     ctx.lineWidth = 1.25;
     for (let i = 0; i < total && drawn < cap; i += step) {
       const bId = useActive ? net.activeBranchIds[i] : i;
+      const flags = net.brFlags[bId];
+      if ((flags & FLAG_ALIVE) === 0) continue;
       if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
       const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
       const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
-      const flags = net.brFlags[bId];
       ctx.strokeStyle =
         flags & FLAG_PERMANENT || flags & FLAG_WINNER || flags & FLAG_FROZEN
           ? '#00B800'
@@ -627,8 +630,12 @@ export class WaveHybridRenderer {
       const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
       let shown = 0;
 
-      // Always draw glyphs for selected branch first
-      if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount) {
+      // Always draw glyphs for selected branch first (only if alive!)
+      if (
+        opts.selectedBranchId !== null &&
+        opts.selectedBranchId < net.branchCount &&
+        (net.brFlags[opts.selectedBranchId] & FLAG_ALIVE) !== 0
+      ) {
         this.drawBranchWithGlyphs(ctx, W, H, net, opts.selectedBranchId, opts, true);
         shown++;
       }
@@ -638,6 +645,7 @@ export class WaveHybridRenderer {
       for (let i = 0; i < activeN && shown < maxGlyphBranches; i += stride) {
         const bId = net.activeBranchIds[i];
         if (bId === opts.selectedBranchId) continue;
+        if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
         if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
         if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
 
@@ -1125,6 +1133,7 @@ export class WaveHybridRenderer {
 
     for (let i = 0; i < activeN; i += stride) {
       const bId = net.activeBranchIds[i];
+      if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
       if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
 
       const dId = net.brDst[bId];

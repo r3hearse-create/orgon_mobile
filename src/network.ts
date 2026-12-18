@@ -37,14 +37,12 @@ export const FLAG_WINNER = 4;
 export const FLAG_FROZEN = 8;
 export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators locked against mutation/pruning!
 
-// Dimensionless Base-8 Octave Axiom Constants (zero arbitrary variable units!)
+// Principle I: Dimensionless Base-8 Octave Constants (zero arbitrary variable units!)
 export const OCTAVE = 8;
 export const OCTAVE_SQ = 64; // 8^2
 export const RING_RADIUS = 1 / OCTAVE; // 0.125 of normalized canvas span
-export const DEFAULT_SNAP_RATIO = 3 / OCTAVE; // 3/8 of RING_RADIUS
-export const DEFAULT_SNAP_RADIUS = RING_RADIUS * DEFAULT_SNAP_RATIO; // 3/64 = 0.046875
 export const MAX_FAN_IN = OCTAVE; // 8 convergent branches per hub
-export const CONSOLIDATION_THRESHOLD = OCTAVE_SQ; // 64 (8^2 sustained resonant wins -> FLAG_PERMANENT)
+export const CONSOLIDATION_THRESHOLD = OCTAVE_SQ; // 64 (max octave scale)
 export const MOTOR_FIRE_THRESHOLD = OCTAVE_SQ; // 64 (8 * 8 fixed-point octave fire accumulator)
 export const TRUST_MAX = OCTAVE_SQ; // 64
 export const TRUST_INIT = OCTAVE_SQ >> 1; // 32 (1/2)
@@ -55,11 +53,23 @@ export const LAYER_MAX = OCTAVE_SQ; // +64 (8^2 ascending polarity layers)
 export const LAYER_COUNT = LAYER_MAX - LAYER_MIN + 1; // 129 signed layers (-64..0..+64)
 export const LAYER_ZERO_IDX = -LAYER_MIN; // 64
 
+/**
+ * Principle I: Port-derived inter-port arc spacing on the circle ring (2πR / P).
+ * Replaces hardcoded snap/step canvas units so geometry scales identically for any port count P.
+ */
+export function portArcSpacing(portCount: number): number {
+  const p = Math.max(OCTAVE, portCount | 0);
+  return (Math.PI * 2 * RING_RADIUS) / p;
+}
+
+export const DEFAULT_SNAP_RATIO = 3 / OCTAVE; // legacy export
+export const DEFAULT_SNAP_RADIUS = portArcSpacing(16); // exact 1-port arc spacing on 16-port ring
+
 export interface NeuromodulatorState {
-  dopamine: number; // 0..1: learning progress (Δρ_s > 0) + reward -> myelination & engram commit
-  adrenaline: number; // 0..1: acute surprise spike / polarity flip -> drops fire threshold (64->32) & speeds deep strides
-  cortisol: number; // 0..1: chronic unresolved error -> widens novelty floor (1/8->3/8) & drives bypass/backtrack
-  calm: number; // 0..1: homeostatic resonance stability
+  dopamine: number; // 0..1: fractional surprise drop (Δρ_s / ρ_s) + reward
+  adrenaline: number; // 0..1: fractional surprise surge + Chron beatRate
+  cortisol: number; // 0..1: 8-bit shift register of non-improving ticks (stalledBits / 8)
+  calm: number; // 0..1: Chron.lockRatio * (1 - avgSurprise)
 }
 
 // Formalized Chron: temporal observer-observed trajectory resolving static contrast ambiguity
@@ -148,7 +158,9 @@ export interface InternalWorldSnapshot {
 export interface NetworkStats {
   tick: number;
   terminalCount: number;
-  branchCount: number;
+  branchCount: number; // high-water SoA slot count
+  aliveBranches: number; // live structurally active branches (decreases on live pruning!)
+  recycledSlots: number; // currently free SoA branch slots ready for reuse
   maxCapacity: number;
   activeBranches: number;
   wavefrontSize: number;
@@ -156,6 +168,7 @@ export interface NetworkStats {
   frozenBranches: number;
   permanentBranches: number;
   prunedCount: number;
+  structuralPrunedCount: number;
   crystallizedCount: number;
   snappedCount: number;
   brainBytesAllocated: number;
@@ -207,9 +220,9 @@ export interface InspectedBranch {
   outMask: number;
   surpriseBits: number;
   surpriseRatio: number; // dimensionless rho_s in [0, 1]
-  trust: number; // 0..64 (OCTAVE_SQ)
-  consolidation: number; // 0..64 (>= 64 = 8^2 -> FLAG_PERMANENT long-term memory!)
-  eligibility: number; // 0..8 (OCTAVE multi-hop eligibility trace)
+  trust: number; // 0..64 (scaled metabolic vitality)
+  consolidation: number; // 0..localOctaveForDepth(z) (>= localOctave -> FLAG_PERMANENT)
+  eligibility: number; // 0..8 (multi-hop eligibility trace)
   flags: number;
   pulse: number;
   angle: number;
@@ -234,15 +247,26 @@ export function depthToIdx(z: number): number {
   return clampDepth(z) + LAYER_ZERO_IDX;
 }
 
+/**
+ * Principle I: Pure exact Base-8 octave word horizon:
+ * 8 letters at Layer 0..7 (1 octave) -> +8 per depth octave -> 64 letters at Layer ±56..±64!
+ */
 export function maxLenForDepth(z: number): number {
   const az = Math.min(LAYER_MAX, Math.abs(z | 0));
-  // 16 letters at Layer 0 (2 full octaves) -> +6 per octave -> 64 letters (8^2) at Layer ±64!
-  return Math.min(MAX_PACKED_SYMS, 16 + (az >> 3) * 6);
+  return Math.min(MAX_PACKED_SYMS, OCTAVE * (1 + (az >> 3)));
 }
 
 export function speedStrideForDepth(z: number): number {
   const az = Math.min(LAYER_MAX, Math.abs(z | 0));
   return 1 + (az >> 3);
+}
+
+/**
+ * Principle IV: 1 full local Chron octave at depth z (8 * speedStride(z) ticks).
+ * Governs both initial twig grace vitality and unbroken Chron permanence threshold!
+ */
+export function localOctaveForDepth(z: number): number {
+  return OCTAVE * speedStrideForDepth(z);
 }
 
 function createRng(seed: number): () => number {
@@ -309,14 +333,22 @@ export class WaveSoANetwork {
   readonly brOutMask: Uint32Array;
   readonly brSurpriseBits: Uint8Array;
   readonly brSurpriseRatio: Uint8Array; // 0..64 fixed-point octave encoding of rho_s in [0, 1]
-  readonly brTrust: Uint8Array; // 0..64 (OCTAVE_SQ)
-  readonly brConsolidation: Uint8Array; // 0..64 (8^2 sustained resonant wins -> FLAG_PERMANENT)
-  readonly brEligibility: Uint8Array; // 0..8 (Axiom 8 multi-hop eligibility trace)
+  readonly brTrust: Uint8Array; // 0..64 scaled metabolic vitality for inspector/UI
+  readonly brConsolidation: Uint8Array; // 0..localOctaveForDepth(z) unbroken Chron-locked wins -> FLAG_PERMANENT
+  readonly brVitality: Uint8Array; // Principle IV: local-octave metabolic survival ledger (starts at T_z, <= 0 -> structural prune!)
+  readonly brRewrites: Uint8Array; // count of chiral coordinate descent rewrites before starvation
+  readonly brBornTick: Uint32Array; // tick this branch sprouted (enforces 1-local-octave grace window)
+  readonly brLastActiveTick: Uint32Array; // last tick this branch fired/evaluated (for idle dead-end twig pruning)
+  readonly brEligibility: Uint8Array; // 0..8 (multi-hop eligibility trace)
   readonly brFlags: Uint8Array;
   readonly brZ: Int8Array;
   readonly brPulse: Uint8Array; // live visual signal pulse (255 on firing, decays smoothly)
 
   readonly cellHead: Int32Array;
+
+  // O(1) SoA recycled branch slot free-list (structural pruning frees slots without GC or capacity bloat!)
+  private readonly freeBranchIds: Uint32Array;
+  freeBranchCount = 0;
 
   // Double-buffered true hop-by-hop wavefront queues (zero GC!)
   private waveCur: Uint32Array;
@@ -329,10 +361,13 @@ export class WaveSoANetwork {
   readonly activeBranchIds: Uint32Array;
   activeBranchCount = 0;
 
+  readonly portCount: number;
   termCount = 0;
-  branchCount = 0;
+  branchCount = 0; // high-water SoA slot count
+  aliveBranchCount = 0; // live structurally active branches (drops on live pruning!)
   tick = 0;
   prunedCount = 0;
+  structuralPrunedCount = 0;
   crystallizedCount = 0;
   snappedCount = 0;
   convergentHubs = 0;
@@ -343,7 +378,7 @@ export class WaveSoANetwork {
 
   snapRadius: number;
   activeBudget: number;
-  growthPerTick: number;
+  growthPerTick: number; // maximum residual-driven sprouts/tick ceiling (0 when INHIBIT residual == 0!)
   pruneThreshold: number;
 
   readonly inputPortIds: number[] = [];
@@ -377,6 +412,8 @@ export class WaveSoANetwork {
   private prevGlobalPol = 0;
   private chronBeatBits = 0;
   private chronSettlingTicks = 0;
+  private cortisolStallBits = 0;
+  private pruneCursor = 0;
   private slowLayerSig = 0;
   private lastChunkError: Float32Array | null = null;
   private depthTermCounts = new Uint32Array(LAYER_COUNT);
@@ -389,9 +426,10 @@ export class WaveSoANetwork {
   constructor(config: SoANetworkConfig = {}) {
     this.maxNodes = Math.max(4096, Math.min(1_048_576, config.maxNodes ?? 524_288));
     this.portLayout = config.portLayout ?? 'circle';
-    this.snapRadius = config.snapRadius ?? DEFAULT_SNAP_RADIUS;
+    this.portCount = Math.max(OCTAVE, config.portCount ?? 16);
+    this.snapRadius = config.snapRadius ?? portArcSpacing(this.portCount);
     this.activeBudget = config.activeBudget ?? 6000;
-    this.growthPerTick = config.growthPerTick ?? OCTAVE - 1; // +7 sprouts/tick (within 1 octave)
+    this.growthPerTick = config.growthPerTick ?? OCTAVE - 1; // max residual-driven sprouts/tick ceiling
     this.pruneThreshold = Math.min(TRUST_INIT - OCTAVE, config.pruneThreshold ?? TRUST_PRUNE);
     this.rng = createRng(config.seed ?? 2026);
 
@@ -447,6 +485,10 @@ export class WaveSoANetwork {
     this.brSurpriseRatio = new Uint8Array(N);
     this.brTrust = new Uint8Array(N);
     this.brConsolidation = new Uint8Array(N);
+    this.brVitality = new Uint8Array(N);
+    this.brRewrites = new Uint8Array(N);
+    this.brBornTick = new Uint32Array(N);
+    this.brLastActiveTick = new Uint32Array(N);
     this.brEligibility = new Uint8Array(N);
     this.brFlags = new Uint8Array(N);
     this.brZ = new Int8Array(N);
@@ -454,13 +496,14 @@ export class WaveSoANetwork {
 
     this.cellHead = new Int32Array(GRID_CELLS);
     this.cellHead.fill(-1);
+    this.freeBranchIds = new Uint32Array(N);
 
     this.waveCur = new Uint32Array(Q);
     this.waveNext = new Uint32Array(Q);
     this.waveVisitedTick = new Uint32Array(N);
     this.activeBranchIds = new Uint32Array(Q);
 
-    this.initAlignedPorts(config.portCount ?? 16);
+    this.initAlignedPorts(this.portCount);
     this.growBurst(160, 'ABC CBA A.3');
   }
 
@@ -531,6 +574,8 @@ export class WaveSoANetwork {
     const r2 = this.snapRadius * this.snapRadius;
     const cx0 = Math.max(0, Math.min(GRID_DIM - 1, (x * GRID_DIM) | 0));
     const cy0 = Math.max(0, Math.min(GRID_DIM - 1, (y * GRID_DIM) | 0));
+    const zOctave = z >> 3;
+    const zTol = speedStrideForDepth(z);
 
     let bestId = -1;
     let bestD2 = r2;
@@ -545,10 +590,11 @@ export class WaveSoANetwork {
         let tid = this.cellHead[cy * GRID_DIM + cx];
         let hops = 0;
         while (tid !== -1 && hops < 24) {
+          const tz = this.termZ[tid];
           if (
             tid !== excludeId &&
             this.termFanIn[tid] < MAX_FAN_IN &&
-            Math.abs(this.termZ[tid] - z) <= 2
+            ((tz >> 3) === zOctave || Math.abs(tz - z) <= zTol)
           ) {
             const ddx = this.termX[tid] - x;
             const ddy = this.termY[tid] - y;
@@ -622,14 +668,22 @@ export class WaveSoANetwork {
     outLen: number,
     outMask: number,
   ): number {
-    if (this.branchCount >= this.maxNodes) return -1;
-    const id = this.branchCount++;
+    let id: number;
+    if (this.freeBranchCount > 0) {
+      // O(1) recycle a structurally pruned SoA branch slot!
+      id = this.freeBranchIds[--this.freeBranchCount];
+    } else {
+      if (this.branchCount >= this.maxNodes) return -1;
+      id = this.branchCount++;
+    }
     this.ensureBrWordCap(id);
+    const zClamped = clampDepth(z);
     const oLen = Math.max(1, Math.min(MAX_PACKED_SYMS, outLen));
+    const localOct = Math.min(255, localOctaveForDepth(zClamped));
 
     this.brSrc[id] = srcId;
     this.brDst[id] = dstId;
-    this.brZ[id] = clampDepth(z);
+    this.brZ[id] = zClamped;
     this.brGenomeLo[id] = genLo >>> 0;
     this.brGenomeHi[id] = genHi >>> 0;
     this.brGenomeLen[id] = Math.max(1, Math.min(16, genLen));
@@ -638,8 +692,13 @@ export class WaveSoANetwork {
     this.brOutMask[id] = outMask >>> 0;
     this.brSurpriseBits[id] = OCTAVE;
     this.brSurpriseRatio[id] = OCTAVE_SQ >> 1; // 0.5 neutral initial surprise ratio
-    this.brTrust[id] = TRUST_INIT; // 32 (1/2 of OCTAVE_SQ)
+    // Principle IV: 1 full local Chron octave (8 * stride(z)) of initial grace vitality!
+    this.brVitality[id] = localOct;
+    this.brTrust[id] = TRUST_INIT;
     this.brConsolidation[id] = 0;
+    this.brRewrites[id] = 0;
+    this.brBornTick[id] = this.tick;
+    this.brLastActiveTick[id] = this.tick;
     this.brEligibility[id] = 0;
     this.brFlags[id] = FLAG_ALIVE | FLAG_ACTIVE;
     this.brPulse[id] = 180;
@@ -656,8 +715,127 @@ export class WaveSoANetwork {
     // Link into src terminal's outgoing wavefront fan-out list (O(1))
     this.brNextOut[id] = this.termFirstOut[srcId];
     this.termFirstOut[srcId] = id;
+    this.aliveBranchCount++;
 
     return id;
+  }
+
+  /**
+   * Principle IV — True Structural Live Pruning with Motor Port Protection & O(1) SoA Slot Recycling:
+   * - Never deletes FLAG_PERMANENT branches or branches inside their 1-local-octave grace window.
+   * - Guarantees >= 1 live feeder branch per Motor Port (rewrites instead of severing the last motor wire).
+   * - Otherwise clears FLAG_ALIVE, unlinks from both fan-in & fan-out adjacency lists, decrements aliveBranchCount,
+   *   and pushes the freed SoA slot onto freeBranchIds for immediate reuse!
+   */
+  pruneBranch(bId: number): boolean {
+    if (bId < 0 || bId >= this.branchCount) return false;
+    const flags = this.brFlags[bId];
+    if ((flags & FLAG_ALIVE) === 0 || (flags & FLAG_PERMANENT) !== 0) return false;
+
+    // Strictly honor the 1-local-octave grace window for newly sprouted twigs!
+    const localOct = localOctaveForDepth(this.brZ[bId]);
+    if (this.tick - this.brBornTick[bId] < localOct) return false;
+
+    const srcId = this.brSrc[bId];
+    const dstId = this.brDst[bId];
+
+    // Protect Motor Port connectivity: never sever the last remaining wire feeding a Motor Port!
+    if (this.termRole[dstId] === ROLE_MOTOR_PORT && this.termFanIn[dstId] <= 1) {
+      const nextG = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
+      const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
+      this.brGenomeLo[bId] = nextG.lo;
+      this.brGenomeHi[bId] = nextG.hi;
+      this.brGenomeLen[bId] = nextG.len;
+      this.brVitality[bId] = localOct;
+      this.brTrust[bId] = TRUST_INIT;
+      this.brConsolidation[bId] = 0;
+      this.brRewrites[bId] = 0;
+      this.brLastActiveTick[bId] = this.tick;
+      this.prunedCount++;
+      return false;
+    }
+
+    // 1. Unlink bId from dstId's incoming fan-in linked list
+    let prevIn = -1;
+    let curIn = this.termFirstIn[dstId];
+    let guard = 0;
+    while (curIn !== -1 && guard < 128) {
+      if (curIn === bId) {
+        if (prevIn === -1) this.termFirstIn[dstId] = this.brNextIn[bId];
+        else this.brNextIn[prevIn] = this.brNextIn[bId];
+        break;
+      }
+      prevIn = curIn;
+      curIn = this.brNextIn[curIn];
+      guard++;
+    }
+    if (this.termFanIn[dstId] > 0) {
+      const prevFan = this.termFanIn[dstId];
+      this.termFanIn[dstId] = prevFan - 1;
+      if (prevFan === 2 && this.convergentHubs > 0) {
+        this.convergentHubs--;
+      }
+    }
+
+    // 2. Unlink bId from srcId's outgoing wavefront fan-out linked list
+    let prevOut = -1;
+    let curOut = this.termFirstOut[srcId];
+    guard = 0;
+    while (curOut !== -1 && guard < 128) {
+      if (curOut === bId) {
+        if (prevOut === -1) this.termFirstOut[srcId] = this.brNextOut[bId];
+        else this.brNextOut[prevOut] = this.brNextOut[bId];
+        break;
+      }
+      prevOut = curOut;
+      curOut = this.brNextOut[curOut];
+      guard++;
+    }
+
+    // 3. Clear FLAG_ALIVE and recycle the SoA branch slot
+    this.brNextIn[bId] = -1;
+    this.brNextOut[bId] = -1;
+    this.brFlags[bId] = 0;
+    this.brPulse[bId] = 0;
+    this.brVitality[bId] = 0;
+    this.brTrust[bId] = 0;
+    this.brConsolidation[bId] = 0;
+    this.brEligibility[bId] = 0;
+
+    if (this.aliveBranchCount > 0) this.aliveBranchCount--;
+    this.structuralPrunedCount++;
+    if (this.freeBranchCount < this.freeBranchIds.length) {
+      this.freeBranchIds[this.freeBranchCount++] = bId;
+    }
+    return true;
+  }
+
+  /**
+   * Principle IV: Bounded O(1) incremental sweep (64 slots/tick) that structurally prunes
+   * starved branches and idle dead-end twigs that haven't propagated past 2 local Chron octaves.
+   */
+  private sweepStarvedBranches(): void {
+    const n = this.branchCount;
+    if (n === 0) return;
+    const batch = Math.min(n, OCTAVE_SQ);
+    for (let i = 0; i < batch; i++) {
+      const bId = this.pruneCursor % n;
+      this.pruneCursor = (bId + 1) % n;
+      const flags = this.brFlags[bId];
+      if ((flags & FLAG_ALIVE) === 0 || (flags & FLAG_PERMANENT) !== 0) continue;
+
+      const localOct = localOctaveForDepth(this.brZ[bId]);
+      const idleTicks = this.tick - this.brLastActiveTick[bId];
+      const dstId = this.brDst[bId];
+      const isDeadEndLeaf =
+        this.termRole[dstId] === ROLE_CRYSTALLIZED &&
+        this.termFirstOut[dstId] === -1 &&
+        this.termFanIn[dstId] <= 1;
+
+      if (this.brVitality[bId] === 0 || (isDeadEndLeaf && idleTicks > localOct * 2)) {
+        this.pruneBranch(bId);
+      }
+    }
   }
 
   /**
@@ -785,7 +963,7 @@ export class WaveSoANetwork {
     worldBuf: Uint8Array,
     worldLen: number,
   ): number {
-    if (this.branchCount >= this.maxNodes) return -1;
+    if (this.freeBranchCount === 0 && this.branchCount >= this.maxNodes) return -1;
 
     const px = this.termX[parentId];
     const py = this.termY[parentId];
@@ -799,23 +977,26 @@ export class WaveSoANetwork {
         ? 0
         : clampDepth(pZ + (pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1));
 
-    const spread = (this.rng() - 0.5) * (Math.PI / 3.5);
+    // Principle I: Port-derived sector geometry (angular cone = ±2π/P, outward step = 1..2 × portArcSpacing)
+    const sectorAngle = (Math.PI * 2) / this.portCount;
+    const spread = (this.rng() * 2 - 1) * sectorAngle;
     let angle = pAngle + spread;
+    const ringArc = portArcSpacing(this.portCount);
+    const baseStep = ringArc;
     if (this.portLayout === 'circle') {
       const distCenter = Math.hypot(px - 0.5, py - 0.5);
-      if (distCenter > 0.5 - RING_RADIUS * 0.375) {
-        angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI * 0.375 : -Math.PI * 0.375);
+      if (distCenter > 0.5 - ringArc) {
+        angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
       }
-    } else if (py < RING_RADIUS * 0.625) {
-      angle = (this.rng() - 0.5) * Math.PI * 0.625;
+    } else if (py < ringArc) {
+      angle = (this.rng() * 2 - 1) * (Math.PI / 2);
     }
 
-    // Axiom 4: Dimensionless step length scaled strictly by RING_RADIUS (1/8) and symmetric |z|/(2*LAYER_MAX)
-    const baseStep = RING_RADIUS * 0.25; // 1/32 of canvas span
     const absZ = Math.abs(nextZ);
-    const stepDist = baseStep * (0.75 + this.rng() * (1 - absZ / (LAYER_MAX * 2)));
-    const nx = Math.max(baseStep, Math.min(1 - baseStep, px + Math.cos(angle) * stepDist));
-    const ny = Math.max(baseStep, Math.min(1 - baseStep, py + Math.sin(angle) * stepDist));
+    const depthScale = 1 - absZ / (LAYER_MAX * 2);
+    const stepDist = baseStep * (1.0 + this.rng() * depthScale);
+    const nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+    const ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
 
     let seedBuf: Uint8Array;
     let seedOff = 0;
@@ -904,7 +1085,8 @@ export class WaveSoANetwork {
   growBurst(count: number, worldString: string): number {
     const wLen = packWordGroupToBuf(worldString, _burstBuf, 0, MAX_PACKED_SYMS);
     let added = 0;
-    const limit = Math.min(count, this.maxNodes - this.branchCount);
+    const availSlots = this.maxNodes - this.aliveBranchCount;
+    const limit = Math.min(count, availSlots);
     const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
 
     const pickCandidate = (): number => {
@@ -917,14 +1099,13 @@ export class WaveSoANetwork {
 
     for (let i = 0; i < limit; i++) {
       let parentId = pickCandidate();
-      // Axiom 9: Closed-loop Bit-Board spatial plasticity prefers sprouting in high-error quadrants!
+      // Principle IV: Closed-loop 2D Bit-Board spatial error steers sprouting to unresolved quadrants!
       if (hasSpatialMap) {
         const altId = pickCandidate();
         const errA = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
         const errB = this.getSpatialError(this.termX[altId], this.termY[altId]);
         if (errB > errA) parentId = altId;
         const chosenErr = Math.max(errA, errB);
-        // Calm locked spatial regions (< 1/8 error) skip sprouting 7/8 of the time during organic ticking
         if (count <= OCTAVE && chosenErr < 1 / OCTAVE && this.rng() >= 1 / OCTAVE) {
           continue;
         }
@@ -935,7 +1116,7 @@ export class WaveSoANetwork {
     }
     for (let i = 0; i < this.motorPortIds.length; i++) {
       const mId = this.motorPortIds[i];
-      if (this.termFanIn[mId] < 4 && this.branchCount < this.maxNodes) {
+      if (this.termFanIn[mId] < 4 && (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)) {
         const srcId = this.inputPortIds[i % this.inputPortIds.length];
         const gen = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
         evaluateWordBuf(_burstBuf, 0, wLen, gen.lo, gen.hi, gen.len, maxLenForDepth(0), _evalBuf, 0, _evalMeta);
@@ -950,7 +1131,7 @@ export class WaveSoANetwork {
     let bId = this.termFirstOut[termId];
     let hops = 0;
     while (bId !== -1 && len < cap && hops < 24) {
-      if (this.waveVisitedTick[bId] !== stamp) {
+      if ((this.brFlags[bId] & FLAG_ALIVE) !== 0 && this.waveVisitedTick[bId] !== stamp) {
         this.waveVisitedTick[bId] = stamp;
         queue[len++] = bId;
       }
@@ -961,13 +1142,12 @@ export class WaveSoANetwork {
   }
 
   /**
-   * True Real-Time Hop-by-Hop Wavefront Propagation Tick:
-   * 1. Decay visual pulse on previously fired branches.
-   * 2. Inject World[t] at aligned Input Ports -> enqueue outgoing Hop-1 branches into waveCur.
-   * 3. Score previous-tick receipts against newly arrived World[t] / terminal preset predictions.
-   * 4. Transform live signal sitting at each firing branch's src terminal through its 4-bit chiral operators
-   *    and deliver to dst terminal!
-   * 5. Enqueue dst terminal's outgoing branches into waveNext for Hop t+1 (respecting depth speed gradient!).
+   * True Real-Time Hop-by-Hop Wavefront Propagation Tick (5 Unified Principles):
+   * 1. Inject World[t] at aligned Input Ports -> enqueue live outgoing Hop-1 branches.
+   * 2. Residual-driven homeostatic sprouting capped by growthPerTick (0 when INHIBIT residual == 0).
+   * 3. Score Motor Ports & propagate wavefront across ±64 layers with orthogonal residual boosting.
+   * 4. Run Principle IV metabolic vitality updates + true structural pruning & SoA slot recycling.
+   * 5. Update threshold-free Chron argmax & dimensionless time-derivative D/A/C/S chemicals.
    */
   step(
     worldString: string,
@@ -989,7 +1169,7 @@ export class WaveSoANetwork {
     this.prevWorldSlope = worldSlope;
     const worldHash = hashWordBuf64(_worldBuf, 0, wLen);
 
-    // Decay visual pulses & Axiom 8 eligibility traces on last tick's active branches
+    // Decay visual pulses & eligibility traces on last tick's active branches
     for (let i = 0; i < this.activeBranchCount; i++) {
       const bId = this.activeBranchIds[i];
       const p = this.brPulse[bId];
@@ -1019,10 +1199,20 @@ export class WaveSoANetwork {
       this.termPredMask[mid] = worldMask;
     }
 
-    // 2. Organic outward budding (Axiom 4 & 9: calm octave budget steered by spatial error & cortisol bypass!)
-    const cortisolSproutBoost = this.chemicals.cortisol > 0.5 ? 2 : 0;
-    if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
-      this.growBurst(this.growthPerTick + cortisolSproutBoost, worldString);
+    // 2. Principle IV: Residual-Driven Homeostatic Sprouting (growthPerTick acts as ceiling; 0 when residual == 0!)
+    if (this.growthPerTick > 0 && (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)) {
+      const prevResBits = popcount32((this.lastResidualPlusMask | this.lastResidualMinusMask) >>> 0);
+      const residualDrive =
+        this.tick <= OCTAVE
+          ? Math.max(this.lastAvgSurprise, 1 / OCTAVE)
+          : Math.max(this.lastAvgSurprise, prevResBits / Math.max(1, popcount32(worldMask | 1)));
+      const sproutsThisTick =
+        residualDrive <= 0
+          ? 0
+          : Math.min(this.growthPerTick, Math.max(1, Math.round(this.growthPerTick * Math.min(1, residualDrive))));
+      if (sproutsThisTick > 0) {
+        this.growBurst(sproutsThisTick, worldString);
+      }
     }
 
     // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (modulated by Adrenaline!)
@@ -1055,18 +1245,21 @@ export class WaveSoANetwork {
       let bId = this.termFirstIn[mId];
       let chargeGain = 0;
       while (bId !== -1 && activeCount < this.activeBranchIds.length) {
-        touchedMotorBranches.add(bId);
-        const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
-        surpriseSum += relRatio;
-        if (relRatio < bestL0Ratio) {
-          bestL0Ratio = relRatio;
-          bestL0Mask = this.brOutMask[bId];
+        if ((this.brFlags[bId] & FLAG_ALIVE) !== 0) {
+          touchedMotorBranches.add(bId);
+          this.brLastActiveTick[bId] = stamp;
+          const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
+          surpriseSum += relRatio;
+          if (relRatio < bestL0Ratio) {
+            bestL0Ratio = relRatio;
+            bestL0Mask = this.brOutMask[bId];
+          }
+          if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
+          this.brPulse[bId] = 255;
+          this.activeBranchIds[activeCount++] = bId;
+          // Principle V: Signal FIRE accumulates resonance energy proportional to (1 - rho_s) on octave scale
+          chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
         }
-        if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
-        this.brPulse[bId] = 255;
-        this.activeBranchIds[activeCount++] = bId;
-        // Axiom 7: Signal FIRE accumulates resonance energy proportional to (1 - rho_s) on octave scale
-        chargeGain += Math.max(1, Math.round(OCTAVE * 2 * (1 - relRatio)));
         bId = this.brNextIn[bId];
       }
       this.resolveConvergentTerminal(mId);
@@ -1074,7 +1267,9 @@ export class WaveSoANetwork {
       // Forward-transform live signal CONTENT arriving at Motor Port for t+1 prediction
       bId = this.termFirstIn[mId];
       while (bId !== -1) {
-        this.forwardBranchSignal(bId, 0, 0);
+        if ((this.brFlags[bId] & FLAG_ALIVE) !== 0) {
+          this.forwardBranchSignal(bId, 0, 0);
+        }
         bId = this.brNextIn[bId];
       }
       this.commitWinningPrediction(mId);
@@ -1083,7 +1278,7 @@ export class WaveSoANetwork {
       this.updateTerminalChron(mId, arrMask);
       this.termLastHopTick[mId] = stamp;
 
-      // Axiom 7: Base-8 leaky integrate-and-fire trigger (7/8 retention, adrenaline-modulated threshold)
+      // Principle V: Base-8 leaky integrate-and-fire trigger (7/8 retention, adrenaline-modulated threshold)
       const leaked = (this.termFireCharge[mId] * (OCTAVE - 1)) >> 3;
       const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
       if (nextCharge >= effFireThresh) {
@@ -1097,11 +1292,10 @@ export class WaveSoANetwork {
           bestFiredSurprise = mSurprise;
           bestFiredMotorId = mId;
         }
-        // Check motor port's relative resonance ratio to drive Axiom 8 multi-hop eligibility credit
         const bestIn = this.findWinnerBranch(mId);
         if (bestIn !== -1) {
           const rFixed = this.brSurpriseRatio[bestIn];
-          if (rFixed <= OCTAVE) motorResonanceCredit = 1; // rho_s <= 1/8 harmonic lock!
+          if (rFixed <= OCTAVE) motorResonanceCredit = 1;
           else if (rFixed > OCTAVE_SQ >> 1 && motorResonanceCredit === 0) motorResonanceCredit = -1;
         }
       } else {
@@ -1119,7 +1313,7 @@ export class WaveSoANetwork {
       }
     }
 
-    // True +z / -z Subtractive Residual Cascade Decomposition from Layer 0 Carrier M0:
+    // Principle II: True +z / -z Subtractive Residual Cascade Decomposition from Layer 0 Carrier M0:
     //   E_plus  = World & ~M0 -> feeds +1..+64 Go refinement layers
     //   E_minus = M0 & ~World -> feeds -1..-64 No-Go sculpting layers
     const resPlus = inhibit32(worldMask, bestL0Mask);
@@ -1138,20 +1332,20 @@ export class WaveSoANetwork {
 
     for (let i = 0; i < this.waveCurCount && activeCount < budget; i++) {
       const bId = this.waveCur[i];
-      if (touchedMotorBranches.has(bId)) continue;
+      if ((this.brFlags[bId] & FLAG_ALIVE) === 0 || touchedMotorBranches.has(bId)) continue;
 
       const z = this.brZ[bId];
       const zIdx = depthToIdx(z);
       const baseStride = speedStrideForDepth(z);
       // Adrenaline accelerates deep layer stride by 2x during acute surprise spikes!
       const stride = this.chemicals.adrenaline > 0.5 ? Math.max(1, baseStride >> 1) : baseStride;
-      // Axiom 3: Continuous Octave Speed Gradient: slower deep branches hold the signal until their stride tick!
       if (this.tick % stride !== 0) {
         if (deferredNext.length < budget) deferredNext.push(bId);
         continue;
       }
 
       const dstId = this.brDst[bId];
+      this.brLastActiveTick[bId] = stamp;
       // (a) Score previous receipt against dst's preset prediction using blended spectral + exact positional INHIBIT
       const relRatio = this.scoreBranchReceiptInhibit(
         bId,
@@ -1205,7 +1399,7 @@ export class WaveSoANetwork {
 
     for (let i = 0; i < deferredNext.length && this.waveNextCount < budget; i++) {
       const bId = deferredNext[i];
-      if (this.waveVisitedTick[bId] !== nextStamp) {
+      if ((this.brFlags[bId] & FLAG_ALIVE) !== 0 && this.waveVisitedTick[bId] !== nextStamp) {
         this.waveVisitedTick[bId] = nextStamp;
         this.waveNext[this.waveNextCount++] = bId;
       }
@@ -1234,34 +1428,44 @@ export class WaveSoANetwork {
       this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
     }
 
-    // 6. Axiom 8: Broadcast Multi-Hop Eligibility Credit across recently winning upstream pathways!
-    //    Dopamine amplifies consolidation gain along eligible pathways!
+    // 6. Principle IV: Broadcast Multi-Hop Eligibility Credit + Incremental Starved-Twig Structural Sweep!
     const effectiveCredit =
       externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
     if (effectiveCredit !== 0) {
-      const dopaGainMult = 1 + Math.round(this.chemicals.dopamine * 2);
       for (let i = 0; i < activeCount; i++) {
         const bId = this.activeBranchIds[i];
+        if ((this.brFlags[bId] & FLAG_ALIVE) === 0) continue;
         const elig = this.brEligibility[bId];
         if (elig === 0) continue;
         const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
+        const localOct = Math.min(255, localOctaveForDepth(this.brZ[bId]));
         if (effectiveCredit > 0) {
-          const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) * dopaGainMult;
-          this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
-          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
+          const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+          const nextVit = Math.min(255, Math.min(localOct * 2, this.brVitality[bId] + bonus));
+          this.brVitality[bId] = nextVit;
+          this.brTrust[bId] = Math.min(TRUST_MAX, Math.round((nextVit / Math.max(1, localOct * 2)) * TRUST_MAX));
+          const nextCons = Math.min(localOct, this.brConsolidation[bId] + bonus);
           this.brConsolidation[bId] = nextCons;
-          if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+          if (!isPerm && nextCons >= localOct) {
             this.brFlags[bId] |= FLAG_PERMANENT;
+            this.brConsolidation[bId] = localOct;
             this.permanentBranches++;
           }
         } else if (!isPerm) {
-          if (this.brTrust[bId] > 1) this.brTrust[bId]--;
-          if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < TRUST_INIT) {
+          if (this.brVitality[bId] > 1) this.brVitality[bId]--;
+          this.brTrust[bId] = Math.min(
+            TRUST_MAX,
+            Math.round((this.brVitality[bId] / Math.max(1, localOct * 2)) * TRUST_MAX),
+          );
+          if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < localOct >> 1) {
             this.brConsolidation[bId]--;
           }
         }
       }
     }
+
+    // Sweep idle dead-end twigs & zero-vitality wires (O(1) bounded structural pruning!)
+    this.sweepStarvedBranches();
 
     // Swap wavefront buffers for tick t+1
     const tmp = this.waveCur;
@@ -1275,33 +1479,33 @@ export class WaveSoANetwork {
     const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
     this.lastAvgSurprise = curAvg;
 
-    // 7. Update Formalized Chron (observer-observed temporal trajectory) & Dimensionless Neuromodulators
+    // 7. Principle III: Formalized Chron (argmax) & Dimensionless Time-Derivative Chemicals (D / A / C / S)
     this.updateGlobalChron(worldMask, polarityFlip, resPlus, resMinus);
 
-    const progress = Math.max(0, this.prevAvgSurprise - curAvg);
-    const spike = Math.max(0, curAvg - this.prevAvgSurprise);
+    const prevAvg = this.prevAvgSurprise;
+    const progress = Math.max(0, prevAvg - curAvg);
+    const surge = Math.max(0, curAvg - prevAvg);
     this.prevAvgSurprise = curAvg;
 
     const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
-    const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
-    this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
+    // Dopamine: exact fractional error reduction Δρ_s / ρ_s + external reward (zero magic *4!)
+    const fracDrop = prevAvg > 1e-6 ? progress / prevAvg : 0;
+    const rawDopa = clamp01(fracDrop + (motorResonanceCredit > 0 ? 1 / OCTAVE : 0) + externalDopamine);
+    this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.5 + rawDopa * 0.5);
 
-    const rawAdren =
-      spike * 4 + (polarityFlip ? 0.5 : 0) + this.chron.beatRate * 0.25 + (externalCortisol > 0.35 ? 0.375 : 0);
-    this.chemicals.adrenaline = clamp01(
-      this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0),
-    );
+    // Adrenaline: exact fractional surprise surge + Chron beatRate + polarity flip (zero magic *4!)
+    const fracSurge = 1 - prevAvg > 1e-6 ? surge / (1 - prevAvg) : 0;
+    const rawAdren = clamp01(Math.max(fracSurge, this.chron.beatRate, polarityFlip ? 1 : 0, externalCortisol));
+    this.chemicals.adrenaline = clamp01(this.chemicals.adrenaline * 0.5 + rawAdren * 0.5);
 
-    const unresolved = curAvg > 0.25 && progress <= 0.005 ? curAvg : 0;
-    this.chemicals.cortisol = clamp01(
-      this.chemicals.cortisol * (7 / OCTAVE) +
-        (unresolved + externalCortisol) * (1 / OCTAVE) +
-        externalCortisol * 0.25,
-    );
+    // Cortisol: dimensionless severity-weighted 8-bit stall register ((stalledBits / 8) * curAvg) + external stress
+    const isStalled = curAvg > 1 / OCTAVE && progress === 0;
+    this.cortisolStallBits = (((this.cortisolStallBits << 1) | (isStalled ? 1 : 0)) & 0xff) >>> 0;
+    const stallRatio = popcount32(this.cortisolStallBits) / OCTAVE;
+    this.chemicals.cortisol = clamp01(Math.max(stallRatio * curAvg, externalCortisol));
 
-    this.chemicals.calm = clamp01(
-      (1 - curAvg) * (1 - this.chemicals.adrenaline * 0.75) * (1 - this.chemicals.cortisol * 0.5),
-    );
+    // Calm: pure Chron settling lock * resonance (zero arbitrary weights!)
+    this.chemicals.calm = clamp01(this.chron.lockRatio * (1 - curAvg));
 
     // Sync rolling Base-8 episodic memory context with live World fingerprint & slow ±64 state
     this.memory.pushContext(worldHash.lo, this.slowLayerSig);
@@ -1341,20 +1545,20 @@ export class WaveSoANetwork {
     this.termChronBeatBits[tId] = (((this.termChronBeatBits[tId] << 1) | (flipped ? 1 : 0)) & 0xff) >>> 0;
     if (flipped) {
       this.termChronAge[tId] = 0;
-    } else if (totalDiff <= 2 || prevPol * instPol >= 0) {
+    } else if (totalDiff === 0 || prevPol * instPol >= 0) {
       const curAge = this.termChronAge[tId];
       if (curAge < 65535) this.termChronAge[tId] = curAge + 1;
     }
 
-    const smoothedPol = Math.round(prevPol * 0.625 + instPol * 0.375);
+    const smoothedPol = Math.round((prevPol * (OCTAVE - 1) + instPol) / OCTAVE);
     this.termChronPol[tId] = Math.max(-OCTAVE_SQ, Math.min(OCTAVE_SQ, smoothedPol));
     // Collapse observer & observed: arriving state becomes the next observer!
     this.termPrevMask[tId] = arrMask >>> 0;
   }
 
   /**
-   * Formalized Network Chron: disambiguates identical-contrast pairs via temporal settling,
-   * observer-observed mutual inhibition polarity, and opponent temporal beating.
+   * Principle III — Threshold-Free Chron argmax:
+   * Compares three natural [0, 1] ratios (overlap, beating, contrast) with zero manual cutoff thresholds!
    */
   private updateGlobalChron(
     worldMask: number,
@@ -1371,9 +1575,9 @@ export class WaveSoANetwork {
     const resTot = plusBits + minusBits;
     const instPol = resTot > 0 ? (plusBits - minusBits) / resTot : 0;
 
-    // Opponent beat catches both contour polarity flips AND alternating mutual inhibition (Red <-> Green)!
+    // Opponent beat catches contour flips, polarity reversals, and alternating mutual inhibition (Red <-> Green)!
     const opponentReturn = this.prevWorldDiff > 0 && wDiff > 0 && (wEx & this.prevWorldDf) !== 0;
-    const polReversed = this.prevGlobalPol * instPol < -0.05;
+    const polReversed = this.prevGlobalPol * instPol < 0;
     const beatHit = this.tick > 1 && (polarityFlip || opponentReturn || polReversed);
 
     this.chronBeatBits = (((this.chronBeatBits << 1) | (beatHit ? 1 : 0)) & 0xff) >>> 0;
@@ -1381,22 +1585,28 @@ export class WaveSoANetwork {
 
     if (beatHit) {
       this.chronSettlingTicks = 0;
-    } else if (wDiff === 0 || this.lastCascadeSurprise <= 0.125) {
+    } else if (wDiff === 0 || this.lastCascadeSurprise === 0) {
       this.chronSettlingTicks = Math.min(65535, this.chronSettlingTicks + 1);
     } else {
       this.chronSettlingTicks = Math.max(0, this.chronSettlingTicks - 1);
     }
 
     const lockRatio = Math.min(1, this.chronSettlingTicks / OCTAVE);
-    const smoothedPol = this.chron.polarity * 0.625 + instPol * 0.375;
+    const smoothedPol = (this.chron.polarity * (OCTAVE - 1) + instPol) / OCTAVE;
 
+    // Threshold-free argmax across the 3 orthogonal Chron regimes (SEARCH only during first incomplete octave)
     let regime: ChronRegime = 'SEARCH';
-    if (beatRate >= 3 / OCTAVE) {
-      regime = 'OPPONENT_BEAT';
-    } else if (lockRatio >= 0.5 && beatRate < 2 / OCTAVE && this.lastCascadeSurprise <= 0.25) {
-      regime = 'FAINT_OVERLAP';
-    } else if (beatRate < 3 / OCTAVE && (Math.abs(smoothedPol) >= 0.15 || this.lastLayer0Surprise > 0.25)) {
-      regime = 'CONTRAST';
+    if (this.tick >= OCTAVE) {
+      const overlapScore = lockRatio * (1 - this.lastCascadeSurprise);
+      const beatingScore = beatRate;
+      const contrastScore = (1 - beatRate) * Math.abs(smoothedPol);
+      if (beatingScore >= overlapScore && beatingScore >= contrastScore && beatingScore > 0) {
+        regime = 'OPPONENT_BEAT';
+      } else if (overlapScore >= contrastScore && overlapScore > 0) {
+        regime = 'FAINT_OVERLAP';
+      } else {
+        regime = 'CONTRAST';
+      }
     }
 
     this.chron.lockRatio = lockRatio;
@@ -1414,13 +1624,17 @@ export class WaveSoANetwork {
 
   private findWinnerBranch(tId: number): number {
     let cur = this.termFirstIn[tId];
+    let fallback = -1;
     let hops = 0;
     while (cur !== -1 && hops < 32) {
-      if (this.brFlags[cur] & FLAG_WINNER) return cur;
+      if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+        if (fallback === -1) fallback = cur;
+        if (this.brFlags[cur] & FLAG_WINNER) return cur;
+      }
       cur = this.brNextIn[cur];
       hops++;
     }
-    return this.termFirstIn[tId];
+    return fallback;
   }
 
   /**
@@ -1524,16 +1738,18 @@ export class WaveSoANetwork {
     let hops = 0;
 
     while (cur !== -1 && hops < 32) {
-      const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
-      const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
-      if (tr > bestTrust) {
-        secondTrust = bestTrust;
-        secondId = bestId;
-        bestTrust = tr;
-        bestId = cur;
-      } else if (tr > secondTrust) {
-        secondTrust = tr;
-        secondId = cur;
+      if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+        const isWin = (this.brFlags[cur] & FLAG_WINNER) !== 0;
+        const tr = isWin ? TRUST_MAX + 1 + this.brTrust[cur] : this.brTrust[cur];
+        if (tr > bestTrust) {
+          secondTrust = bestTrust;
+          secondId = bestId;
+          bestTrust = tr;
+          bestId = cur;
+        } else if (tr > secondTrust) {
+          secondTrust = tr;
+          secondId = cur;
+        }
       }
       cur = this.brNextIn[cur];
       hops++;
@@ -1566,26 +1782,29 @@ export class WaveSoANetwork {
     const bId = this.termFirstIn[tId];
     if (bId === -1) return;
 
-    let bestId = bId;
-    let bestRatio = this.brSurpriseRatio[bId];
-    let bestErr = this.brSurpriseBits[bId];
-    let bestTrust = this.brTrust[bId];
+    let bestId = -1;
+    let bestRatio = 255;
+    let bestErr = 255;
+    let bestVit = -1;
 
     let cur = bId;
     let hops = 0;
     while (cur !== -1 && hops < 32) {
-      const rFixed = this.brSurpriseRatio[cur];
-      const err = this.brSurpriseBits[cur];
-      const tr = this.brTrust[cur];
-      if (rFixed < bestRatio || (rFixed === bestRatio && tr > bestTrust)) {
-        bestRatio = rFixed;
-        bestErr = err;
-        bestTrust = tr;
-        bestId = cur;
+      if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+        const rFixed = this.brSurpriseRatio[cur];
+        const err = this.brSurpriseBits[cur];
+        const vit = this.brVitality[cur];
+        if (bestId === -1 || rFixed < bestRatio || (rFixed === bestRatio && vit > bestVit)) {
+          bestRatio = rFixed;
+          bestErr = err;
+          bestVit = vit;
+          bestId = cur;
+        }
       }
       cur = this.brNextIn[cur];
       hops++;
     }
+    if (bestId === -1) return;
 
     const targetMask = this.termPredMask[tId];
     const bestExcess = inhibit32(this.brOutMask[bestId], targetMask);
@@ -1594,11 +1813,8 @@ export class WaveSoANetwork {
     this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
     this.termSurpriseBits[tId] = bestErr;
 
-    // Axiom 9: Check 2D Moiré Bit-Board spatial error at this terminal for local plasticity gain
     const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
     const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
-    // Chemical modulation: Dopamine multiplies myelination gain (1x..3x); Cortisol widens exploration floor (1/8..3/8)
-    const dopaMult = 1 + Math.round(this.chemicals.dopamine * 2);
     const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
 
     // Adaptive re-crystallization of interior hub prediction under persistent high surprise (rho_s > 3/8)
@@ -1613,110 +1829,137 @@ export class WaveSoANetwork {
       this.termPredMask[tId] = this.brOutMask[bestId];
     }
 
-    cur = bId;
+    const isLoneDeadEnd =
+      this.termRole[tId] === ROLE_CRYSTALLIZED &&
+      this.termFanIn[tId] <= 1 &&
+      this.termFirstOut[tId] === -1;
+
+    cur = this.termFirstIn[tId];
     hops = 0;
     while (cur !== -1 && hops < 32) {
+      // Grab next pointer BEFORE potential structural pruneBranch(cur) unlinks cur!
+      const nextCur = this.brNextIn[cur];
+      if ((this.brFlags[cur] & FLAG_ALIVE) === 0) {
+        cur = nextCur;
+        hops++;
+        continue;
+      }
+
       const isPerm = (this.brFlags[cur] & FLAG_PERMANENT) !== 0;
+      const localOct = Math.min(255, localOctaveForDepth(this.brZ[cur]));
+      const maxVit = Math.min(255, localOct * 2);
 
       if (cur === bestId) {
         this.brFlags[cur] |= FLAG_WINNER;
-        // Axiom 8: Refresh multi-hop eligibility trace to 1 octave (8 ticks) on winning arrival!
         this.brEligibility[cur] = OCTAVE;
 
-        if (bestRatio <= OCTAVE) {
-          // Harmonic match (rho_s <= 1/8): rapid Dopamine-boosted ratchet myelination -> FLAG_PERMANENT!
-          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
-          const gain = ((bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2) * dopaMult;
-          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
+        // Principle IV: Local-octave permanence threshold (1 unbroken local Chron octave at depth z!)
+        const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
+        if (bestRatio <= harmonicCut) {
+          const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus;
+          const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
+          this.brVitality[cur] = nextVit;
+          const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
           this.brConsolidation[cur] = nextCons;
-          if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
+          if (!isPerm && nextCons >= localOct) {
             this.brFlags[cur] |= FLAG_PERMANENT;
-            this.brConsolidation[cur] = CONSOLIDATION_THRESHOLD;
+            this.brConsolidation[cur] = localOct;
             this.permanentBranches++;
           }
-        } else if (bestRatio <= 3 * OCTAVE) {
-          // Moderate winning resonance (rho_s <= 3/8): steadily build sticky consolidation toward permanence
-          this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
-          const nextCons = Math.min(
-            CONSOLIDATION_THRESHOLD,
-            this.brConsolidation[cur] + (OCTAVE >> 1) * dopaMult,
-          );
+        } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
+          this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
+          const nextCons = Math.min(localOct, this.brConsolidation[cur] + 1);
           this.brConsolidation[cur] = nextCons;
-          if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
+          if (!isPerm && nextCons >= localOct) {
             this.brFlags[cur] |= FLAG_PERMANENT;
+            this.brConsolidation[cur] = localOct;
             this.permanentBranches++;
           }
         } else if (!isPerm) {
-          this.brTrust[cur] = Math.max(TRUST_PRUNE, this.brTrust[cur] - 1);
-          // Ratchet stability: once half-consolidated (>= 32), consolidation never erodes!
-          if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+          // High-surprise lone dead-end twig or non-resonant winner pays metabolic cost!
+          if (this.brVitality[cur] > 0) this.brVitality[cur]--;
+          if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
             this.brConsolidation[cur]--;
           }
+          if (isLoneDeadEnd && this.brVitality[cur] === 0) {
+            this.pruneBranch(cur);
+            cur = nextCur;
+            hops++;
+            continue;
+          }
         }
+        this.brTrust[cur] = Math.min(TRUST_MAX, Math.round((this.brVitality[cur] / Math.max(1, maxVit)) * TRUST_MAX));
       } else {
         this.brFlags[cur] &= ~FLAG_WINNER;
         if (isPerm) {
-          // Axiom 8: Permanent long-term memory branches NEVER mutate or prune under novel stimuli!
+          // Permanent long-term memory branches NEVER mutate or structurally prune!
+          this.brVitality[cur] = Math.max(localOct, this.brVitality[cur]);
           this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
         } else {
           const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
-          if (deltaRatio > 0) {
-            // High structural inertia: gentle 1-2 trust decay instead of rapid wipeout
-            const decay = deltaRatio > OCTAVE * 2 ? 2 : 1;
-            this.brTrust[cur] = Math.max(0, this.brTrust[cur] - decay);
-            if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < TRUST_INIT) {
+          if (deltaRatio > 0 || this.brSurpriseRatio[cur] > OCTAVE) {
+            // Strictly 1 vitality/tick decay -> guarantees a full 1-local-octave grace window (localOct ticks)!
+            if (this.brVitality[cur] > 0) this.brVitality[cur]--;
+            if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
               this.brConsolidation[cur]--;
             }
           }
-          // Octave-refractory plasticity gate: never rewrite frozen branches or thrash every tick!
+          this.brTrust[cur] = Math.min(TRUST_MAX, Math.round((this.brVitality[cur] / Math.max(1, maxVit)) * TRUST_MAX));
+
           const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
-          if (
-            !isFrozen &&
-            this.brTrust[cur] <= this.pruneThreshold &&
-            ((this.tick + cur) & (OCTAVE - 1)) === 0
-          ) {
-            // Zero-Weight Discrete Chiral Coordinate Descent (modulated by Cortisol exploration floor!)
-            let nextG: { lo: number; hi: number; len: number };
-            if (this.rng() >= noveltyFloor) {
-              const edit = synthesizeDirectedOperatorFromBuf(
-                this.brOutSyms,
-                bestId * WORD_STRIDE,
-                this.brOutLen[bestId],
-                this.termPredSyms,
-                tId * WORD_STRIDE,
-                this.termPredLen[tId],
-                bestExcess,
-                bestDeficit,
-              );
-              const srcId = this.brSrc[bestId];
-              nextG = chiralCoordinateDescent(
-                this.termArrSyms,
-                srcId * WORD_STRIDE,
-                this.termArrLen[srcId],
-                this.brGenomeLo[bestId],
-                this.brGenomeHi[bestId],
-                this.brGenomeLen[bestId],
-                this.termPredSyms,
-                tId * WORD_STRIDE,
-                this.termPredLen[tId],
-                targetMask,
-                maxLenForDepth(this.brZ[cur]),
-                edit,
-              );
+          if (!isFrozen && this.brVitality[cur] === 0) {
+            if (this.brRewrites[cur] < 1) {
+              // 1 targeted chiral coordinate-descent rescue (2 local octaves to prove itself before structural deletion)
+              let nextG: { lo: number; hi: number; len: number };
+              if (this.rng() >= noveltyFloor) {
+                const edit = synthesizeDirectedOperatorFromBuf(
+                  this.brOutSyms,
+                  bestId * WORD_STRIDE,
+                  this.brOutLen[bestId],
+                  this.termPredSyms,
+                  tId * WORD_STRIDE,
+                  this.termPredLen[tId],
+                  bestExcess,
+                  bestDeficit,
+                );
+                const srcId = this.brSrc[bestId];
+                nextG = chiralCoordinateDescent(
+                  this.termArrSyms,
+                  srcId * WORD_STRIDE,
+                  this.termArrLen[srcId],
+                  this.brGenomeLo[bestId],
+                  this.brGenomeHi[bestId],
+                  this.brGenomeLen[bestId],
+                  this.termPredSyms,
+                  tId * WORD_STRIDE,
+                  this.termPredLen[tId],
+                  targetMask,
+                  maxLenForDepth(this.brZ[cur]),
+                  edit,
+                );
+              } else {
+                nextG = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
+              }
+              this.brGenomeLo[cur] = nextG.lo;
+              this.brGenomeHi[cur] = nextG.hi;
+              this.brGenomeLen[cur] = nextG.len;
+              this.brVitality[cur] = Math.min(255, localOct * 2);
+              this.brTrust[cur] = TRUST_INIT;
+              this.brConsolidation[cur] = 0;
+              this.brEligibility[cur] = 0;
+              this.brRewrites[cur]++;
+              this.prunedCount++;
             } else {
-              nextG = this.randomChiralGenome(OCTAVE + ((this.rng() * (OCTAVE + 1)) | 0));
+              // Principle IV: Metabolic starvation after exhausting rewrites -> TRUE STRUCTURAL PRUNE!
+              this.pruneBranch(cur);
+              cur = nextCur;
+              hops++;
+              continue;
             }
-            this.brGenomeLo[cur] = nextG.lo;
-            this.brGenomeHi[cur] = nextG.hi;
-            this.brGenomeLen[cur] = nextG.len;
-            this.brTrust[cur] = TRUST_INIT;
-            this.brConsolidation[cur] = 0;
-            this.brEligibility[cur] = 0;
-            this.prunedCount++;
           }
         }
       }
-      cur = this.brNextIn[cur];
+      cur = nextCur;
       hops++;
     }
   }
@@ -1790,7 +2033,9 @@ export class WaveSoANetwork {
     let cur = this.termFirstIn[id];
     let hops = 0;
     while (cur !== -1 && hops < 16) {
-      incomingBranchIds.push(cur);
+      if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
+        incomingBranchIds.push(cur);
+      }
       cur = this.brNextIn[cur];
       hops++;
     }
@@ -1849,15 +2094,18 @@ export class WaveSoANetwork {
 
   setBranchPermanent(id: number, locked: boolean): void {
     if (id < 0 || id >= this.branchCount) return;
+    if ((this.brFlags[id] & FLAG_ALIVE) === 0) return;
+    const localOct = Math.min(255, localOctaveForDepth(this.brZ[id]));
     const wasPerm = (this.brFlags[id] & FLAG_PERMANENT) !== 0;
     if (locked && !wasPerm) {
       this.brFlags[id] |= FLAG_PERMANENT;
-      this.brConsolidation[id] = Math.max(CONSOLIDATION_THRESHOLD, this.brConsolidation[id]);
+      this.brConsolidation[id] = Math.max(localOct, this.brConsolidation[id]);
+      this.brVitality[id] = Math.max(localOct, this.brVitality[id]);
       this.brTrust[id] = Math.max(TRUST_PERM_FLOOR, this.brTrust[id]);
       this.permanentBranches++;
     } else if (!locked && wasPerm) {
       this.brFlags[id] &= ~FLAG_PERMANENT;
-      this.brConsolidation[id] = OCTAVE_SQ >> 2;
+      this.brConsolidation[id] = localOct >> 1;
       this.permanentBranches = Math.max(0, this.permanentBranches - 1);
     }
   }
@@ -1866,13 +2114,16 @@ export class WaveSoANetwork {
     for (let i = 0; i < this.motorPortIds.length; i++) {
       let cur = this.termFirstIn[this.motorPortIds[i]];
       while (cur !== -1) {
-        if (this.brFlags[cur] & FLAG_WINNER) {
+        if ((this.brFlags[cur] & FLAG_ALIVE) !== 0 && (this.brFlags[cur] & FLAG_WINNER) !== 0) {
           return this.inspectBranch(cur);
         }
         cur = this.brNextIn[cur];
       }
     }
-    return this.branchCount > 0 ? this.inspectBranch(0) : null;
+    for (let b = 0; b < this.branchCount; b++) {
+      if ((this.brFlags[b] & FLAG_ALIVE) !== 0) return this.inspectBranch(b);
+    }
+    return null;
   }
 
   /**
@@ -2048,7 +2299,7 @@ export class WaveSoANetwork {
       for (let b = 0; b < 8; b++) centroid += b * bandWeights[b];
       const avgPlace = total > 0 ? placeSum / total : 0;
       const slope = total > 1 ? Math.max(-1, Math.min(1, slopeRaw / (total - 1))) : 0;
-      const placeScale = Math.pow(1.26, avgPlace);
+      const placeScale = Math.pow(2, avgPlace / OCTAVE);
 
       const chronLock = Math.min(1, this.termChronAge[mid] / OCTAVE);
       const chronBeat = popcount32(this.termChronBeatBits[mid]) / OCTAVE;
@@ -2074,9 +2325,9 @@ export class WaveSoANetwork {
 
   getStats(): NetworkStats {
     const wordArenaAllocated = (this.termWordCap * 2 + this.brWordCap) * WORD_STRIDE;
-    const wordArenaUsed = (this.termCount * 2 + this.branchCount) * WORD_STRIDE;
+    const wordArenaUsed = (this.termCount * 2 + this.aliveBranchCount) * WORD_STRIDE;
     const brainBytesAllocated = this.maxNodes * (42 + 36) + wordArenaAllocated;
-    const brainBytesUsed = this.termCount * 42 + this.branchCount * 36 + wordArenaUsed;
+    const brainBytesUsed = this.termCount * 42 + this.aliveBranchCount * 36 + wordArenaUsed;
 
     const depthProfile: DepthProfileBin[] = [];
     for (let idx = 0; idx < LAYER_COUNT; idx++) {
@@ -2097,6 +2348,8 @@ export class WaveSoANetwork {
       tick: this.tick,
       terminalCount: this.termCount,
       branchCount: this.branchCount,
+      aliveBranches: this.aliveBranchCount,
+      recycledSlots: this.freeBranchCount,
       maxCapacity: this.maxNodes,
       activeBranches: this.activeBranchCount,
       wavefrontSize: this.waveCurCount,
@@ -2104,6 +2357,7 @@ export class WaveSoANetwork {
       frozenBranches: this.frozenBranches,
       permanentBranches: this.permanentBranches,
       prunedCount: this.prunedCount,
+      structuralPrunedCount: this.structuralPrunedCount,
       crystallizedCount: this.crystallizedCount,
       snappedCount: this.snappedCount,
       brainBytesAllocated: brainBytesAllocated + memStats.ramBytes,
