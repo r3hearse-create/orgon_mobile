@@ -6,7 +6,9 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const MODULE_ORDER = [
   'src/grammar.ts',
   'src/bitboard.ts',
+  'src/memory.ts',
   'src/network.ts',
+  'src/spider.ts',
   'src/audio.ts',
   'src/pipeline.ts',
   'src/rosetta.ts',
@@ -43,12 +45,12 @@ const html = `<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>WAVE·CPU v2 — Circle-Ring INHIBIT &amp; Bitwise Resonance PWA</title>
-  <meta name="description" content="Installable 4-page Local Phone PWA for 500k-1M node Circle-Ring outward-branching AI with Pure INHIBIT universal gates, continuous depth gradient layers, 1-bit/3-bit octal RGB Bit-Boards, and Web Audio synthesis." />
+  <title>ORGON — WAVE·CPU v4 Zero-Weight ML &amp; Web Spider PWA</title>
+  <meta name="description" content="Installable Local Phone PWA for 500k-1M node Circle-Ring outward-branching Zero-Weight AI with Exact Positional INHIBIT, Chiral Coordinate Descent, ±64 Subtractive Residual Cascade, D/A/C Neuromodulators, and Foveal Web Spider." />
   <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="WAVE·CPU" />
+  <meta name="apple-mobile-web-app-title" content="ORGON" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="${faviconUri}" />
   <link rel="apple-touch-icon" href="./icon.svg" />
@@ -66,9 +68,9 @@ ${bundledJs}
 `;
 
 const manifest = {
-  name: 'ORGON — WAVE·CPU v2',
+  name: 'ORGON — WAVE·CPU v4',
   short_name: 'ORGON',
-  description: 'Circle-Ring outward-branching Pure INHIBIT Wave CPU & Internal World Moiré Barcodes',
+  description: 'Zero-Weight Pure INHIBIT Wave CPU, ±64 Residual Cascade & Foveal Web Spider',
   start_url: './index.html',
   display: 'standalone',
   background_color: '#ffffff',
@@ -83,7 +85,7 @@ const manifest = {
   ],
 };
 
-const swJs = `const CACHE_NAME = 'orgon-mobile-v3.4-cache';
+const swJs = `const CACHE_NAME = 'orgon-mobile-v4.0-cache';
 const ASSETS = ['./', './index.html', './wave-cpu.html', './manifest.webmanifest', './icon.svg'];
 
 self.addEventListener('install', (event) => {

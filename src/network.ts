@@ -8,18 +8,22 @@
 
 import {
   MAX_PACKED_SYMS,
-  applyDirectedEditToGenome,
+  chiralCoordinateDescent,
+  computeExactSequenceSurprise,
   computeRelativeSurprise,
   evaluateWordBuf,
+  hashWordBuf64,
   inhibit32,
   packGenome,
   packWordGroupToBuf,
+  popcount32,
   surpriseMaskToBuf,
   synthesizeDirectedOperatorFromBuf,
   unpackWordGroupFromBuf,
   type Operator,
   type WordEvalMeta,
 } from './grammar.ts';
+import { EpisodicWaveMemory, type MemoryStats } from './memory.ts';
 
 export type PortLayout = 'circle' | 'straight';
 
@@ -50,6 +54,13 @@ export const LAYER_MIN = -OCTAVE_SQ; // -64 (8^2 descending polarity layers)
 export const LAYER_MAX = OCTAVE_SQ; // +64 (8^2 ascending polarity layers)
 export const LAYER_COUNT = LAYER_MAX - LAYER_MIN + 1; // 129 signed layers (-64..0..+64)
 export const LAYER_ZERO_IDX = -LAYER_MIN; // 64
+
+export interface NeuromodulatorState {
+  dopamine: number; // 0..1: learning progress (Δρ_s > 0) + reward -> myelination & engram commit
+  adrenaline: number; // 0..1: acute surprise spike / polarity flip -> drops fire threshold (64->32) & speeds deep strides
+  cortisol: number; // 0..1: chronic unresolved error -> widens novelty floor (1/8->3/8) & drives bypass/backtrack
+  calm: number; // 0..1: homeostatic resonance stability
+}
 
 export interface DepthProfileBin {
   z: number;
@@ -121,6 +132,12 @@ export interface NetworkStats {
   brainBytesAllocated: number;
   brainBytesUsed: number;
   avgSurprise: number;
+  layer0Surprise: number;
+  cascadeSurprise: number;
+  residualPlusBits: number;
+  residualMinusBits: number;
+  chemicals: NeuromodulatorState;
+  memory: MemoryStats;
   motorWord: string;
   motorFiredMask: number;
   totalMotorFires: number;
@@ -298,11 +315,22 @@ export class WaveSoANetwork {
   readonly inputPortIds: number[] = [];
   readonly motorPortIds: number[] = [];
 
+  // Zero-weight Content-Addressable Episodic Memory + Dimensionless Wave-Shape Neuromodulators
+  readonly memory = new EpisodicWaveMemory();
+  readonly chemicals: NeuromodulatorState = { dopamine: 0, adrenaline: 0, cortisol: 0, calm: 1 };
+  lastLayer0Surprise = 0.5;
+  lastCascadeSurprise = 0.5;
+  lastResidualPlusMask = 0;
+  lastResidualMinusMask = 0;
+
   private rng: () => number;
   private lastMotorWord = 'A';
   private lastDeepestWord = 'A';
   private lastDeepestZ = 0;
   private lastAvgSurprise = 0.5;
+  private prevAvgSurprise = 0.5;
+  private prevWorldSlope = 0;
+  private slowLayerSig = 0;
   private lastChunkError: Float32Array | null = null;
   private depthTermCounts = new Uint32Array(LAYER_COUNT);
   private depthSurpriseSum = new Float32Array(LAYER_COUNT);
@@ -890,7 +918,12 @@ export class WaveSoANetwork {
    *    and deliver to dst terminal!
    * 5. Enqueue dst terminal's outgoing branches into waveNext for Hop t+1 (respecting depth speed gradient!).
    */
-  step(worldString: string, spatialChunkError?: Float32Array | null): NetworkStats {
+  step(
+    worldString: string,
+    spatialChunkError?: Float32Array | null,
+    externalDopamine = 0,
+    externalCortisol = 0,
+  ): NetworkStats {
     this.tick++;
     const stamp = this.tick;
     if (spatialChunkError !== undefined) {
@@ -900,6 +933,10 @@ export class WaveSoANetwork {
     const wLen = packWordGroupToBuf(worldString, _worldBuf, 0, MAX_PACKED_SYMS);
     evaluateWordBuf(_worldBuf, 0, wLen, 0, 0, 0, MAX_PACKED_SYMS, _evalBuf, 0, _evalMeta);
     const worldMask = _evalMeta.mask;
+    const worldSlope = _evalMeta.slope;
+    const polarityFlip = this.tick > 1 && this.prevWorldSlope * worldSlope < 0;
+    this.prevWorldSlope = worldSlope;
+    const worldHash = hashWordBuf64(_worldBuf, 0, wLen);
 
     // Decay visual pulses & Axiom 8 eligibility traces on last tick's active branches
     for (let i = 0; i < this.activeBranchCount; i++) {
@@ -931,12 +968,13 @@ export class WaveSoANetwork {
       this.termPredMask[mid] = worldMask;
     }
 
-    // 2. Organic outward budding (Axiom 4 & 9: calm octave budget steered by spatial Bit-Board error)
+    // 2. Organic outward budding (Axiom 4 & 9: calm octave budget steered by spatial error & cortisol bypass!)
+    const cortisolSproutBoost = this.chemicals.cortisol > 0.5 ? 2 : 0;
     if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
-      this.growBurst(this.growthPerTick, worldString);
+      this.growBurst(this.growthPerTick + cortisolSproutBoost, worldString);
     }
 
-    // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (Axiom 7: base-8 octave fire)
+    // 3. Score Motor Ports (t-1 receipts vs World[t]) & accumulate SIGNAL FIRE (modulated by Adrenaline!)
     let activeCount = 0;
     let surpriseSum = 0;
     let frozenCount = 0;
@@ -946,10 +984,18 @@ export class WaveSoANetwork {
     this.depthBestErr.fill(255);
     this.motorFiredMask = 0;
 
+    // Adrenaline drops motor fire threshold from 64 down to 32 for fast acute reflexes!
+    const effFireThresh = Math.max(
+      OCTAVE_SQ >> 1,
+      Math.round(MOTOR_FIRE_THRESHOLD * (1 - this.chemicals.adrenaline * 0.5)),
+    );
+
     let bestFiredMotorId = -1;
     let bestFiredSurprise = 99;
     let bestAnyMotorId = this.motorPortIds[0] ?? 0;
     let bestAnySurprise = 99;
+    let bestL0Mask = 0;
+    let bestL0Ratio = 2.0;
     let motorResonanceCredit = 0; // +1 for harmonic motor fire (rho_s <= 1/8), -1 for antiphase fire (rho_s > 1/2)
 
     const touchedMotorBranches = new Set<number>();
@@ -959,8 +1005,12 @@ export class WaveSoANetwork {
       let chargeGain = 0;
       while (bId !== -1 && activeCount < this.activeBranchIds.length) {
         touchedMotorBranches.add(bId);
-        const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask);
+        const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
         surpriseSum += relRatio;
+        if (relRatio < bestL0Ratio) {
+          bestL0Ratio = relRatio;
+          bestL0Mask = this.brOutMask[bId];
+        }
         if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
         this.brPulse[bId] = 255;
         this.activeBranchIds[activeCount++] = bId;
@@ -973,17 +1023,17 @@ export class WaveSoANetwork {
       // Forward-transform live signal CONTENT arriving at Motor Port for t+1 prediction
       bId = this.termFirstIn[mId];
       while (bId !== -1) {
-        this.forwardBranchSignal(bId);
+        this.forwardBranchSignal(bId, 0, 0);
         bId = this.brNextIn[bId];
       }
       this.commitWinningPrediction(mId);
       this.termLastHopTick[mId] = stamp;
 
-      // Axiom 7: Base-8 leaky integrate-and-fire trigger (7/8 retention, threshold = 64 = 8*8)
+      // Axiom 7: Base-8 leaky integrate-and-fire trigger (7/8 retention, adrenaline-modulated threshold)
       const leaked = (this.termFireCharge[mId] * (OCTAVE - 1)) >> 3;
       const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
-      if (nextCharge >= MOTOR_FIRE_THRESHOLD) {
-        this.termFireCharge[mId] = nextCharge - MOTOR_FIRE_THRESHOLD;
+      if (nextCharge >= effFireThresh) {
+        this.termFireCharge[mId] = nextCharge - effFireThresh;
         this.termFiredTick[mId] = stamp;
         this.motorFiredMask |= 1 << i;
         this.totalMotorFires++;
@@ -1015,9 +1065,22 @@ export class WaveSoANetwork {
       }
     }
 
+    // True +z / -z Subtractive Residual Cascade Decomposition from Layer 0 Carrier M0:
+    //   E_plus  = World & ~M0 -> feeds +1..+64 Go refinement layers
+    //   E_minus = M0 & ~World -> feeds -1..-64 No-Go sculpting layers
+    const resPlus = inhibit32(worldMask, bestL0Mask);
+    const resMinus = inhibit32(bestL0Mask, worldMask);
+    this.lastResidualPlusMask = resPlus;
+    this.lastResidualMinusMask = resMinus;
+    const l0MaskSurprise = computeRelativeSurprise(bestL0Mask, worldMask).ratio;
+    this.lastLayer0Surprise = l0MaskSurprise;
+
     // 4. TRUE HOP-BY-HOP WAVEFRONT PROPAGATION across waveCur -> waveNext!
     const touchedTerminals = new Set<number>();
     const deferredNext: number[] = [];
+    let cascadeMask = bestL0Mask;
+    let cascadeErr = l0MaskSurprise;
+    let slowSigAccum = 0;
 
     for (let i = 0; i < this.waveCurCount && activeCount < budget; i++) {
       const bId = this.waveCur[i];
@@ -1025,7 +1088,9 @@ export class WaveSoANetwork {
 
       const z = this.brZ[bId];
       const zIdx = depthToIdx(z);
-      const stride = speedStrideForDepth(z);
+      const baseStride = speedStrideForDepth(z);
+      // Adrenaline accelerates deep layer stride by 2x during acute surprise spikes!
+      const stride = this.chemicals.adrenaline > 0.5 ? Math.max(1, baseStride >> 1) : baseStride;
       // Axiom 3: Continuous Octave Speed Gradient: slower deep branches hold the signal until their stride tick!
       if (this.tick % stride !== 0) {
         if (deferredNext.length < budget) deferredNext.push(bId);
@@ -1033,18 +1098,50 @@ export class WaveSoANetwork {
       }
 
       const dstId = this.brDst[bId];
-      // (a) Score previous receipt against dst's preset prediction using dimensionless relative surprise rho_s
-      const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
+      // (a) Score previous receipt against dst's preset prediction using blended spectral + exact positional INHIBIT
+      const relRatio = this.scoreBranchReceiptInhibit(
+        bId,
+        this.termPredMask[dstId],
+        this.termPredSyms,
+        dstId * WORD_STRIDE,
+        this.termPredLen[dstId],
+      );
       surpriseSum += relRatio;
       if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
       this.depthSurpriseSum[zIdx] += relRatio;
       this.depthSurpriseN[zIdx]++;
 
-      // (b) Transform live signal currently sitting at src terminal through bId's 4-bit chiral operators!
-      this.forwardBranchSignal(bId);
+      // (b) Transform live signal sitting at src terminal (with ±z residual injection at Layer-0 boundary)
+      this.forwardBranchSignal(bId, resPlus, resMinus);
       this.brPulse[bId] = 255;
       this.activeBranchIds[activeCount++] = bId;
       touchedTerminals.add(dstId);
+
+      // (c) Discrete Bitwise Residual Boosting: M_net = (M_0 | M_+) & ~M_-
+      const bMask = this.brOutMask[bId];
+      if (z > 0 && resPlus !== 0) {
+        const candPlus = (cascadeMask | (bMask & resPlus)) >>> 0;
+        const candErr = computeRelativeSurprise(candPlus, worldMask).ratio;
+        if (candErr < cascadeErr) {
+          cascadeMask = candPlus;
+          cascadeErr = candErr;
+        }
+      } else if (z < 0 && resMinus !== 0) {
+        const candMinus = inhibit32(cascadeMask, bMask & resMinus);
+        const candErr = computeRelativeSurprise(candMinus, worldMask).ratio;
+        if (candErr < cascadeErr) {
+          cascadeMask = candMinus;
+          cascadeErr = candErr;
+        }
+      }
+      if (Math.abs(z) >= 2) {
+        slowSigAccum = (slowSigAccum ^ Math.imul(bMask | 1, (z + 65) * 2654435761)) >>> 0;
+      }
+    }
+
+    this.lastCascadeSurprise = cascadeErr;
+    if (slowSigAccum !== 0) {
+      this.slowLayerSig = slowSigAccum >>> 0;
     }
 
     // 5. Resolve all terminals reached by the wavefront this tick, update their live word-group,
@@ -1082,14 +1179,18 @@ export class WaveSoANetwork {
     }
 
     // 6. Axiom 8: Broadcast Multi-Hop Eligibility Credit across recently winning upstream pathways!
-    if (motorResonanceCredit !== 0) {
+    //    Dopamine amplifies consolidation gain along eligible pathways!
+    const effectiveCredit =
+      externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
+    if (effectiveCredit !== 0) {
+      const dopaGainMult = 1 + Math.round(this.chemicals.dopamine * 2);
       for (let i = 0; i < activeCount; i++) {
         const bId = this.activeBranchIds[i];
         const elig = this.brEligibility[bId];
         if (elig === 0) continue;
         const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
-        if (motorResonanceCredit > 0) {
-          const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+        if (effectiveCredit > 0) {
+          const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) * dopaGainMult;
           this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
           const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
           this.brConsolidation[bId] = nextCons;
@@ -1099,7 +1200,9 @@ export class WaveSoANetwork {
           }
         } else if (!isPerm) {
           if (this.brTrust[bId] > 1) this.brTrust[bId]--;
-          if (this.brConsolidation[bId] > 0) this.brConsolidation[bId]--;
+          if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < TRUST_INIT) {
+            this.brConsolidation[bId]--;
+          }
         }
       }
     }
@@ -1113,7 +1216,36 @@ export class WaveSoANetwork {
 
     this.activeBranchCount = activeCount;
     this.frozenBranches = frozenCount;
-    this.lastAvgSurprise = activeCount > 0 ? surpriseSum / activeCount : 0;
+    const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
+    this.lastAvgSurprise = curAvg;
+
+    // 7. Update Dimensionless Wave-Shape Neuromodulators (Dopamine, Adrenaline, Cortisol, Calm)
+    const progress = Math.max(0, this.prevAvgSurprise - curAvg);
+    const spike = Math.max(0, curAvg - this.prevAvgSurprise);
+    this.prevAvgSurprise = curAvg;
+
+    const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+    const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
+    this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
+
+    const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + (externalCortisol > 0.35 ? 0.375 : 0);
+    this.chemicals.adrenaline = clamp01(
+      this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0),
+    );
+
+    const unresolved = curAvg > 0.25 && progress <= 0.005 ? curAvg : 0;
+    this.chemicals.cortisol = clamp01(
+      this.chemicals.cortisol * (7 / OCTAVE) +
+        (unresolved + externalCortisol) * (1 / OCTAVE) +
+        externalCortisol * 0.25,
+    );
+
+    this.chemicals.calm = clamp01(
+      (1 - curAvg) * (1 - this.chemicals.adrenaline * 0.75) * (1 - this.chemicals.cortisol * 0.5),
+    );
+
+    // Sync rolling Base-8 episodic memory context with live World fingerprint & slow ±64 state
+    this.memory.pushContext(worldHash.lo, this.slowLayerSig);
 
     // Motor output updates cleanly when a Motor Port fires (or on initial warm-up tick)
     const activeMotorId = bestFiredMotorId !== -1 ? bestFiredMotorId : this.totalMotorFires === 0 ? bestAnyMotorId : -1;
@@ -1142,17 +1274,37 @@ export class WaveSoANetwork {
   }
 
   /**
-   * Axiom 5: Score arriving branch against target using Pure INHIBIT dual-channel Relative Surprise rho_s in [0, 1].
+   * Axiom 5 + Exact 64-Symbol Positional INHIBIT:
+   * Blends 50% 32-bit spectral mask surprise with 50% exact positional 5-bit INHIBIT surprise,
+   * eliminating mask collisions so chiral operators converge on exact symbol sequences.
    */
-  private scoreBranchReceiptInhibit(bId: number, targetMask: number): number {
+  private scoreBranchReceiptInhibit(
+    bId: number,
+    targetMask: number,
+    targetBuf?: Uint8Array,
+    targetOff = 0,
+    targetLen = 0,
+  ): number {
     const rel = computeRelativeSurprise(this.brOutMask[bId], targetMask);
-    const ratioFixed = Math.min(OCTAVE_SQ, Math.round(rel.ratio * OCTAVE_SQ));
+    let blendedRatio = rel.ratio;
+    if (targetBuf && targetLen > 0) {
+      const seq = computeExactSequenceSurprise(
+        this.brOutSyms,
+        bId * WORD_STRIDE,
+        this.brOutLen[bId],
+        targetBuf,
+        targetOff,
+        targetLen,
+      );
+      blendedRatio = (rel.ratio + seq.ratio) * 0.5;
+    }
+    const ratioFixed = Math.min(OCTAVE_SQ, Math.round(blendedRatio * OCTAVE_SQ));
 
     this.brSurpriseBits[bId] = rel.diffBits;
     this.brSurpriseRatio[bId] = ratioFixed;
     this.brFlags[bId] |= FLAG_ACTIVE;
 
-    if (rel.diffBits === 0) {
+    if (blendedRatio === 0) {
       this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
       this.brFlags[bId] |= FLAG_FROZEN;
     } else if (ratioFixed <= OCTAVE) {
@@ -1163,22 +1315,37 @@ export class WaveSoANetwork {
       this.brFlags[bId] &= ~FLAG_FROZEN;
     }
 
-    return rel.ratio;
+    return blendedRatio;
   }
 
   /**
-   * Read the LIVE 64-symbol word-group currently sitting at brSrc[bId], transform it through bId's 4-bit chiral operators,
-   * and store the transformed word-group into brOutSyms/Len/Mask[bId].
+   * Read the LIVE 64-symbol word-group currently sitting at brSrc[bId] (or orthogonal ±z residual at Layer-0 boundary),
+   * transform it through bId's 4-bit chiral operators, and store into brOutSyms/Len/Mask[bId].
    */
-  private forwardBranchSignal(bId: number): void {
+  private forwardBranchSignal(bId: number, resPlusMask: number, resMinusMask: number): void {
     const srcId = this.brSrc[bId];
     const z = this.brZ[bId];
     const maxLen = maxLenForDepth(z);
 
+    let inBuf = this.termArrSyms;
+    let inOff = srcId * WORD_STRIDE;
+    let inLen = this.termArrLen[srcId];
+
+    // At the Layer-0 -> ±z boundary, inject orthogonal INHIBIT residuals into +z (Go) and -z (No-Go) layers!
+    if (this.termZ[srcId] === 0 && z > 0 && resPlusMask !== 0) {
+      inBuf = _scratchBuf;
+      inOff = 0;
+      inLen = surpriseMaskToBuf(resPlusMask, _scratchBuf, 0);
+    } else if (this.termZ[srcId] === 0 && z < 0 && resMinusMask !== 0) {
+      inBuf = _scratchBuf;
+      inOff = 0;
+      inLen = surpriseMaskToBuf(resMinusMask, _scratchBuf, 0);
+    }
+
     evaluateWordBuf(
-      this.termArrSyms,
-      srcId * WORD_STRIDE,
-      this.termArrLen[srcId],
+      inBuf,
+      inOff,
+      inLen,
       this.brGenomeLo[bId],
       this.brGenomeHi[bId],
       this.brGenomeLen[bId],
@@ -1280,6 +1447,9 @@ export class WaveSoANetwork {
     // Axiom 9: Check 2D Moiré Bit-Board spatial error at this terminal for local plasticity gain
     const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
     const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+    // Chemical modulation: Dopamine multiplies myelination gain (1x..3x); Cortisol widens exploration floor (1/8..3/8)
+    const dopaMult = 1 + Math.round(this.chemicals.dopamine * 2);
+    const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
 
     // Adaptive re-crystallization of interior hub prediction under persistent high surprise (rho_s > 3/8)
     if (
@@ -1304,9 +1474,9 @@ export class WaveSoANetwork {
         this.brEligibility[cur] = OCTAVE;
 
         if (bestRatio <= OCTAVE) {
-          // Harmonic match (rho_s <= 1/8): rapid ratchet myelination (4 exact or 8 harmonic hits -> FLAG_PERMANENT!)
+          // Harmonic match (rho_s <= 1/8): rapid Dopamine-boosted ratchet myelination -> FLAG_PERMANENT!
           this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
-          const gain = (bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2;
+          const gain = ((bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2) * dopaMult;
           const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
           this.brConsolidation[cur] = nextCons;
           if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
@@ -1317,7 +1487,10 @@ export class WaveSoANetwork {
         } else if (bestRatio <= 3 * OCTAVE) {
           // Moderate winning resonance (rho_s <= 3/8): steadily build sticky consolidation toward permanence
           this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
-          const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1));
+          const nextCons = Math.min(
+            CONSOLIDATION_THRESHOLD,
+            this.brConsolidation[cur] + (OCTAVE >> 1) * dopaMult,
+          );
           this.brConsolidation[cur] = nextCons;
           if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
             this.brFlags[cur] |= FLAG_PERMANENT;
@@ -1352,9 +1525,9 @@ export class WaveSoANetwork {
             this.brTrust[cur] <= this.pruneThreshold &&
             ((this.tick + cur) & (OCTAVE - 1)) === 0
           ) {
-            // Axiom 6: Ratio-Directed Chiral Synthesis (7/8 directed structural edit, 1/8 novelty floor)
+            // Zero-Weight Discrete Chiral Coordinate Descent (modulated by Cortisol exploration floor!)
             let nextG: { lo: number; hi: number; len: number };
-            if (this.rng() >= 1 / OCTAVE) {
+            if (this.rng() >= noveltyFloor) {
               const edit = synthesizeDirectedOperatorFromBuf(
                 this.brOutSyms,
                 bestId * WORD_STRIDE,
@@ -1365,10 +1538,19 @@ export class WaveSoANetwork {
                 bestExcess,
                 bestDeficit,
               );
-              nextG = applyDirectedEditToGenome(
+              const srcId = this.brSrc[bestId];
+              nextG = chiralCoordinateDescent(
+                this.termArrSyms,
+                srcId * WORD_STRIDE,
+                this.termArrLen[srcId],
                 this.brGenomeLo[bestId],
                 this.brGenomeHi[bestId],
                 this.brGenomeLen[bestId],
+                this.termPredSyms,
+                tId * WORD_STRIDE,
+                this.termPredLen[tId],
+                targetMask,
+                maxLenForDepth(this.brZ[cur]),
                 edit,
               );
             } else {
@@ -1688,6 +1870,8 @@ export class WaveSoANetwork {
       });
     }
 
+    const memStats = this.memory.getStats();
+
     return {
       tick: this.tick,
       terminalCount: this.termCount,
@@ -1701,9 +1885,20 @@ export class WaveSoANetwork {
       prunedCount: this.prunedCount,
       crystallizedCount: this.crystallizedCount,
       snappedCount: this.snappedCount,
-      brainBytesAllocated,
-      brainBytesUsed,
+      brainBytesAllocated: brainBytesAllocated + memStats.ramBytes,
+      brainBytesUsed: brainBytesUsed + memStats.engramCount * 31,
       avgSurprise: this.lastAvgSurprise,
+      layer0Surprise: this.lastLayer0Surprise,
+      cascadeSurprise: this.lastCascadeSurprise,
+      residualPlusBits: popcount32(this.lastResidualPlusMask),
+      residualMinusBits: popcount32(this.lastResidualMinusMask),
+      chemicals: {
+        dopamine: this.chemicals.dopamine,
+        adrenaline: this.chemicals.adrenaline,
+        cortisol: this.chemicals.cortisol,
+        calm: this.chemicals.calm,
+      },
+      memory: memStats,
       motorWord: this.lastMotorWord,
       motorFiredMask: this.motorFiredMask,
       totalMotorFires: this.totalMotorFires,

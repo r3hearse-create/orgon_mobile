@@ -755,6 +755,64 @@ export function synthesizeDirectedOperatorFromBuf(
   return synthesizeEditFromProfiles(A, P, excess, deficit);
 }
 
+export interface SequenceSurprise {
+  diffBits: number;
+  unionBits: number;
+  ratio: number; // exact positional dimensionless surprise in [0, 1]
+}
+
+/**
+ * Exact 64-Symbol Positional Bitwise INHIBIT:
+ * Eliminates 32-bit summary-mask collisions by comparing every symbol position i in 5-bit bitwise space.
+ * Offset by +1 so 'A' (0 -> 1) is strictly distinct from empty padding (0).
+ */
+export function computeExactSequenceSurprise(
+  arrBuf: Uint8Array,
+  arrOff: number,
+  arrLen: number,
+  predBuf: Uint8Array,
+  predOff: number,
+  predLen: number,
+): SequenceSurprise {
+  const nA = Math.max(1, Math.min(MAX_PACKED_SYMS, arrLen));
+  const nP = Math.max(1, Math.min(MAX_PACKED_SYMS, predLen));
+  const maxN = nA > nP ? nA : nP;
+  let diffBits = 0;
+  let unionBits = 0;
+
+  for (let i = 0; i < maxN; i++) {
+    const a = i < nA ? (arrBuf[arrOff + i] & 0x1f) + 1 : 0;
+    const p = i < nP ? (predBuf[predOff + i] & 0x1f) + 1 : 0;
+    const ex = a & ~p;
+    const df = p & ~a;
+    diffBits += popcount32((ex | df) >>> 0);
+    unionBits += popcount32((a | p) >>> 0);
+  }
+
+  return {
+    diffBits,
+    unionBits: Math.max(1, unionBits),
+    ratio: diffBits / Math.max(1, unionBits),
+  };
+}
+
+/**
+ * Fast deterministic 64-bit bitwise fingerprint of a packed symbol buffer (for Content-Addressable Episodic Memory).
+ */
+export function hashWordBuf64(src: Uint8Array, offset: number, len: number): { lo: number; hi: number } {
+  const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+  let h1 = 0x811c9dc5 >>> 0;
+  let h2 = 0x9e3779b9 >>> 0;
+  for (let i = 0; i < n; i++) {
+    const s = (src[offset + i] & 0x1f) + 1;
+    h1 = Math.imul(h1 ^ s, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (s + (i << 5)), 0x85ebca6b) >>> 0;
+  }
+  h1 ^= h1 >>> 16;
+  h2 ^= h2 >>> 13;
+  return { lo: h1 >>> 0, hi: h2 >>> 0 };
+}
+
 /**
  * Axiom 6: Ratio-Directed Chiral Synthesis (legacy 64-bit {lo, hi} wrapper).
  */
@@ -771,6 +829,55 @@ export function synthesizeDirectedOperator(
   const A = analyzeWordProfile(arrLo, arrHi, arrLen);
   const P = analyzeWordProfile(predLo, predHi, predLen);
   return synthesizeEditFromProfiles(A, P, excess, deficit);
+}
+
+const _candOutBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _candMeta: WordEvalMeta = { len: 1, mask: 0, slope: 0, halted: false };
+
+/**
+ * Zero-Weight Discrete Chiral Coordinate Descent:
+ * Evaluates candidate 4-bit chiral operator edits against the exact blended INHIBIT objective
+ * (50% spectral mask + 50% exact 64-symbol positional sequence) and returns the provably lowest-loss genome!
+ */
+export function chiralCoordinateDescent(
+  srcBuf: Uint8Array,
+  srcOff: number,
+  srcLen: number,
+  baseLo: number,
+  baseHi: number,
+  baseLen: number,
+  predBuf: Uint8Array,
+  predOff: number,
+  predLen: number,
+  predMask: number,
+  maxLen: number,
+  directedEdit: DirectedEdit,
+): PackedGenome {
+  const candidates: DirectedEdit[] = [
+    directedEdit,
+    { action: 'flip' },
+    { action: 'trim' },
+    { action: 'append', op: { op: OP_ROT, dir: DIR_B } },
+    { action: 'append', op: { op: OP_APP, dir: DIR_R } },
+  ];
+
+  let bestG: PackedGenome = applyDirectedEditToGenome(baseLo, baseHi, baseLen, directedEdit);
+  let bestLoss = 2.0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const g = applyDirectedEditToGenome(baseLo, baseHi, baseLen, candidates[i]);
+    evaluateWordBuf(srcBuf, srcOff, srcLen, g.lo, g.hi, g.len, maxLen, _candOutBuf, 0, _candMeta);
+    const maskR = computeRelativeSurprise(_candMeta.mask, predMask).ratio;
+    const seqR = computeExactSequenceSurprise(_candOutBuf, 0, _candMeta.len, predBuf, predOff, predLen).ratio;
+    const loss = (maskR + seqR) * 0.5;
+    if (loss < bestLoss) {
+      bestLoss = loss;
+      bestG = g;
+      if (loss === 0) break;
+    }
+  }
+
+  return bestG;
 }
 
 /**

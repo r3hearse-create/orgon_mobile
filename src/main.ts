@@ -61,8 +61,14 @@ import {
   type RenderOptions,
 } from './renderer.ts';
 import { RosettaStoneDecoder } from './rosetta.ts';
+import {
+  OrgonSpiderAgent,
+  renderSpiderViewport,
+  type SpiderMode,
+  type SpiderTelemetry,
+} from './spider.ts';
 
-type PageId = 'world' | 'mind' | 'speak' | 'error' | 'lab';
+type PageId = 'world' | 'mind' | 'spider' | 'speak' | 'error' | 'lab';
 
 const AUTO_SONG_CYCLE = [
   'ABC CBA A.3',
@@ -78,6 +84,7 @@ const svgIco = (body: string) =>
 const ICO = {
   world: svgIco('<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v3.2M8 11.3v3.2M1.5 8h3.2M11.3 8h3.2M3.4 3.4l2.2 2.2M10.4 10.4l2.2 2.2M12.6 3.4l-2.2 2.2M5.6 10.4l-2.2 2.2"/>'),
   mind: svgIco('<circle cx="8" cy="8" r="2.5"/><path d="M8 1v2.8M8 12.2V15M1 8h2.8M12.2 8H15M3 3l2 2M11 11l2 2M13 3l-2 2M5 11l-2 2M5.3 1.6l1 2.2M10.7 14.4l-1-2.2M14.4 5.3l-2.2 1M1.6 10.7l2.2-1"/>'),
+  spider: svgIco('<circle cx="8" cy="8.2" r="2.5"/><path d="M5.6 6.4L2.2 3.5M5.3 8.2H1.5M5.8 10L2.5 13M10.4 6.4L13.8 3.5M10.7 8.2H14.5M10.2 10L13.5 13M8 5.6V3.2"/>'),
   speak: svgIco('<path d="M2 8h2l1.8-4.5L8 13l2.2-7.5L12 8h2"/>'),
   error: svgIco('<circle cx="8" cy="8" r="6"/><path d="M8 3v10M3 8h10"/>'),
   lab: svgIco('<rect x="3.5" y="7" width="9" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
@@ -146,6 +153,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         <nav class="page-nav" aria-label="Primary pages">
           <button type="button" class="nav-pill active-world" data-page="world" title="Living Canopy">${ICO.world}</button>
           <button type="button" class="nav-pill" data-page="mind" title="Internal World &amp; Moiré Barcodes">${ICO.mind}</button>
+          <button type="button" class="nav-pill" data-page="spider" title="Web Spider AI &amp; Zero-Weight ML">${ICO.spider}</button>
           <button type="button" class="nav-pill" data-page="speak" title="Audio &amp; Mic Filter">${ICO.speak}</button>
           <button type="button" class="nav-pill" data-page="error" title="Error &amp; Depth Telemetry">${ICO.error}</button>
           <button type="button" class="nav-pill" data-page="lab" title="Microscope &amp; Phone PWA">${ICO.lab}</button>
@@ -309,7 +317,108 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         </div>
       </section>
 
-      <!-- PAGE 3: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
+      <!-- PAGE 3: SPIDER (Closed-Loop Foveal Web Crawler, Zero-Weight Learning Curve & D/A/C Chemical Gradients) -->
+      <section id="page-spider" class="page-view" aria-label="Web Spider AI">
+        <div class="two-col-page">
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true">
+                <span class="rgb-dot r"></span>
+                <span class="rgb-dot g"></span>
+                <span class="rgb-dot b"></span>
+              </span>
+              <span class="title-pill"><span class="title-code">06A</span>WEB SPIDER</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <span id="spiderCueBadge" class="badge-tag badge-k">CUE:RED</span>
+            </div>
+            <div class="org-body control-group">
+              <div class="world-toolbar">
+                <div class="btn-row" role="group" aria-label="Spider mode">
+                  <button type="button" class="retro-btn spider-mode-btn is-black" data-mode="cue" title="Non-Markovian Hidden Cue Task">CUE</button>
+                  <button type="button" class="retro-btn spider-mode-btn" data-mode="forage" title="Curiosity Multi-Page Web Foraging">FORAGE</button>
+                  <button type="button" class="retro-btn spider-mode-btn" data-mode="prompt" title="Interactive Prompt &amp; Type">PROMPT</button>
+                </div>
+                <div class="btn-row">
+                  <button id="spiderTrainBtn" type="button" class="retro-btn is-green" title="Train +100 Episodes (Zero Weights)">${ICO.bolt} +100 EP</button>
+                  <button id="spiderResetBtn" type="button" class="retro-btn icon-only is-red" title="Reset Spider &amp; Episodic Memory">${ICO.rebirth}</button>
+                </div>
+              </div>
+
+              <div class="spider-canvas-wrap">
+                <canvas id="spiderCanvas" width="440" height="330" aria-label="Live foveal web spider viewport"></canvas>
+              </div>
+
+              <div class="field-row">
+                <input id="spiderPromptInput" class="retro-input" type="text" placeholder="Command spider: RED, BLUE, ABC..." spellcheck="false" autocomplete="off" aria-label="Spider prompt command" />
+                <button id="spiderPromptSendBtn" type="button" class="retro-btn is-blue" title="Send Prompt to Spider">SEND</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true">
+                <span class="rgb-dot g"></span>
+                <span class="rgb-dot r"></span>
+                <span class="rgb-dot b"></span>
+              </span>
+              <span class="title-pill"><span class="title-code">06B</span>ML &amp; CHEMICALS</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <span id="spiderAccBadge" class="badge-tag badge-g">ACC 50%</span>
+            </div>
+            <div class="org-body control-group">
+              <div class="chem-grid" aria-label="Dimensionless wave-shape neuromodulators">
+                <div class="chem-card" title="Dopamine: Learning progress (Δρ_s > 0) + reward -> boosts myelination &amp; engram lock">
+                  <div class="chem-head"><span style="color:#00B800;">DOPA</span><span id="chemDopaVal">0%</span></div>
+                  <div class="chem-track"><span id="chemDopaFill" class="chem-fill" style="background:#00B800;"></span></div>
+                </div>
+                <div class="chem-card" title="Adrenaline: Acute surprise spike / polarity flip -> drops motor fire threshold 64->32">
+                  <div class="chem-head"><span style="color:#FF0000;">ADREN</span><span id="chemAdrenVal">0%</span></div>
+                  <div class="chem-track"><span id="chemAdrenFill" class="chem-fill" style="background:#FF0000;"></span></div>
+                </div>
+                <div class="chem-card" title="Cortisol: Chronic unresolved error / trap -> widens novelty exploration floor">
+                  <div class="chem-head"><span style="color:#0000FF;">CORT</span><span id="chemCortVal">0%</span></div>
+                  <div class="chem-track"><span id="chemCortFill" class="chem-fill" style="background:#0000FF;"></span></div>
+                </div>
+                <div class="chem-card" title="Calm: Homeostatic resonance stability">
+                  <div class="chem-head"><span>CALM</span><span id="chemCalmVal">100%</span></div>
+                  <div class="chem-track"><span id="chemCalmFill" class="chem-fill" style="background:#000000;"></span></div>
+                </div>
+              </div>
+
+              <div class="curve-wrap">
+                <canvas id="spiderCurveCanvas" width="360" height="92" aria-label="Zero-weight learning curve accuracy"></canvas>
+              </div>
+
+              <div class="stat-grid">
+                <div class="stat-box">
+                  <div class="stat-label">EP / SOLVED</div>
+                  <div id="spiderEpStat" class="stat-val">0 / 0</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">ENGRAMS (VETO)</div>
+                  <div id="spiderEngramStat" class="stat-val">0 (0)</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">PAGES / VETOED</div>
+                  <div id="spiderPagesStat" class="stat-val">1/8 · 0</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">L0 &rarr; &plusmn;64 NET</div>
+                  <div id="spiderCascadeStat" class="stat-val">--</div>
+                </div>
+              </div>
+
+              <div class="mono-box">
+                <div class="trace-row"><span>FOVEA</span><strong id="spiderFoveaWord">ABCDEF</strong></div>
+                <div class="trace-row"><span>TYPED</span><strong id="spiderTypedLog">--</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PAGE 4: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
       <section id="page-speak" class="page-view" aria-label="Speak and Sound">
         <div class="two-col-page">
           <div class="org-window">
@@ -514,6 +623,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                   <div id="statFrozen" class="stat-val">--</div>
                 </div>
               </div>
+
+              <div class="cascade-strip" id="errorCascadeStrip">
+                <span>CASCADE: <b id="errCascadeVal">--</b></span>
+                <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
+                <span>MEM: <b id="errEngrams">0</b></span>
+              </div>
             </div>
           </div>
 
@@ -620,10 +735,11 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         </div>
       </section>
 
-      <!-- Mobile-First 5-Tab Icon Bottom Dock -->
+      <!-- Mobile-First 6-Tab Icon Bottom Dock -->
       <nav class="mobile-dock" aria-label="Mobile page navigation">
         <button type="button" class="nav-pill active-world" data-page="world" title="Canopy" aria-label="Canopy">${ICO.world}</button>
         <button type="button" class="nav-pill" data-page="mind" title="Internal World" aria-label="Internal World">${ICO.mind}</button>
+        <button type="button" class="nav-pill" data-page="spider" title="Web Spider AI" aria-label="Web Spider AI">${ICO.spider}</button>
         <button type="button" class="nav-pill" data-page="speak" title="Audio" aria-label="Audio">${ICO.speak}</button>
         <button type="button" class="nav-pill" data-page="error" title="Telemetry" aria-label="Telemetry">${ICO.error}</button>
         <button type="button" class="nav-pill" data-page="lab" title="Lab" aria-label="Lab">${ICO.lab}</button>
@@ -644,6 +760,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     growthPerTick: 7,
     seed: 2026,
   });
+  let spider = new OrgonSpiderAgent(net, 8192);
+  let lastSpiderTel: SpiderTelemetry = spider.getTelemetry();
   const renderer = new WaveHybridRenderer(256, 256);
   const audio = new Layer0AudioSynth();
   const pipeline = new SoundToWordPipeline();
@@ -696,6 +814,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const canvasStage = root.querySelector('#canvasStage') as HTMLElement;
   const internalWorldCanvas = root.querySelector('#internalWorldCanvas') as HTMLCanvasElement;
   const moireGalleryCanvas = root.querySelector('#moireGalleryCanvas') as HTMLCanvasElement;
+  const spiderCanvas = root.querySelector('#spiderCanvas') as HTMLCanvasElement;
+  const spiderCurveCanvas = root.querySelector('#spiderCurveCanvas') as HTMLCanvasElement;
   const miniWorld = root.querySelector('#miniWorld') as HTMLCanvasElement;
   const miniMotor = root.querySelector('#miniMotor') as HTMLCanvasElement;
   const miniInhibit = root.querySelector('#miniInhibit') as HTMLCanvasElement;
@@ -733,6 +853,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       growthPerTick: parseInt((root.querySelector('#growthSlider') as HTMLInputElement).value, 10),
       seed: Math.floor(Math.random() * 999_999),
     });
+    const prevMode = spider.mode;
+    spider = new OrgonSpiderAgent(net, Math.floor(Math.random() * 999_999));
+    spider.setMode(prevMode);
+    lastSpiderTel = spider.getTelemetry();
     rosetta.reset();
     renderOpts.selectedBranchId = null;
     renderOpts.selectedTerminalId = null;
@@ -740,7 +864,31 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   }
 
   function stepSimulation(triggerAudio = true): void {
-    // 0. If live Sound -> Word pipeline is active (Probe, Mic, or Audio File), encode audio spectrum into wave word!
+    // 0. Drive input from either the live Foveal Web Spider, live Sound Pipeline, or Manual/Auto waveform
+    if (activePage === 'spider') {
+      phaseDrift = (phaseDrift + 2) & 255;
+      lastSpiderTel = spider.step(board.chunkError);
+      worldString = lastSpiderTel.foveaWord;
+      worldStringInput.value = worldString;
+      renderOpts.inputLevel = 0;
+      board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
+      lastStats = net.getStats();
+      internalSnap = net.getInternalWorldSnapshot();
+      board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
+      lastMetrics = board.computeError();
+      rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
+      if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+        const scanline =
+          audio.mode === 'pdm'
+            ? board.extractScanlinePDM(board.motor, board.height >> 1)
+            : undefined;
+        audio.trigger(lastStats.motorWord, scanline, false);
+      }
+      drawActivePage();
+      updateUI();
+      return;
+    }
+
     if (pipeline.mode !== 'manual') {
       const sampled = pipeline.sample(performance.now() / 1000);
       if (sampled) {
@@ -770,7 +918,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
     lastMetrics = board.computeError();
 
-    // 4. Fuse ALL active layer predictions (z = 0..15) into ONE unified Internal World 1-bit Resonance Profile!
+    // 4. Fuse ALL active layer predictions (z = -64..+64) into ONE unified Internal World 1-bit Resonance Profile!
     if (activePage === 'mind' || renderOpts.boardMode === 'internal') {
       internalMetrics = board.synthesizeInternalWorld(
         internalSnap.layers,
@@ -793,6 +941,78 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
     drawActivePage();
     updateUI();
+  }
+
+  function drawSpiderLearningCurve(): void {
+    const ctx = spiderCurveCanvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(220, spiderCurveCanvas.clientWidth || 360);
+    const h = 92;
+    if (spiderCurveCanvas.width !== Math.round(w * dpr) || spiderCurveCanvas.height !== Math.round(h * dpr)) {
+      spiderCurveCanvas.width = Math.round(w * dpr);
+      spiderCurveCanvas.height = Math.round(h * dpr);
+    }
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+
+    const padL = 28;
+    const padR = 8;
+    const padT = 10;
+    const padB = 16;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+
+    // 50% stateless reflex ceiling line (dashed red)
+    const y50 = padT + ph * 0.5;
+    ctx.strokeStyle = 'rgba(255,0,0,0.45)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, y50);
+    ctx.lineTo(w - padR, y50);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Axes labels
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+    ctx.fillText('100%', 2, padT + 4);
+    ctx.fillStyle = '#FF0000';
+    ctx.fillText('50%', 5, y50 + 3);
+    ctx.fillStyle = '#000000';
+    ctx.fillText('0%', 10, padT + ph + 3);
+
+    const pts = lastSpiderTel.learningCurve;
+    if (pts.length >= 2) {
+      ctx.strokeStyle = '#00B800';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const x = padL + (i / (pts.length - 1)) * pw;
+        const y = padT + (1 - pts[i]) * ph;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      const lastVal = pts[pts.length - 1];
+      ctx.fillStyle = lastVal >= 0.8 ? '#00B800' : '#0000FF';
+      ctx.beginPath();
+      ctx.arc(padL + pw, padT + (1 - lastVal) * ph, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.font = '9.5px ui-monospace, Menlo, monospace';
+      ctx.fillText('Tap +100 EP or watch live zero-weight curve...', padL + 8, y50 - 6);
+    }
+
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+    ctx.fillText(`ZERO-WEIGHT LEARNING CURVE (EP ${lastSpiderTel.episodeCount})`, padL, h - 4);
+    ctx.restore();
   }
 
   function drawMindPage(nowSec = performance.now() / 1000): void {
@@ -842,6 +1062,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         );
       }
       drawMindPage();
+    } else if (activePage === 'spider') {
+      renderSpiderViewport(spiderCanvas, spider);
+      drawSpiderLearningCurve();
     } else if (activePage === 'error') {
       renderer.renderMiniBoard(miniWorld, board, 'world');
       renderer.renderMiniBoard(miniMotor, board, 'motor');
@@ -1076,6 +1299,44 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       }
     }
 
+    if (activePage === 'spider') {
+      const chem = lastStats.chemicals;
+      const dopaPct = Math.round(chem.dopamine * 100);
+      const adrenPct = Math.round(chem.adrenaline * 100);
+      const cortPct = Math.round(chem.cortisol * 100);
+      const calmPct = Math.round(chem.calm * 100);
+
+      (root.querySelector('#chemDopaVal') as HTMLElement).textContent = `${dopaPct}%`;
+      (root.querySelector('#chemDopaFill') as HTMLElement).style.width = `${Math.max(2, dopaPct)}%`;
+      (root.querySelector('#chemAdrenVal') as HTMLElement).textContent = `${adrenPct}%`;
+      (root.querySelector('#chemAdrenFill') as HTMLElement).style.width = `${Math.max(2, adrenPct)}%`;
+      (root.querySelector('#chemCortVal') as HTMLElement).textContent = `${cortPct}%`;
+      (root.querySelector('#chemCortFill') as HTMLElement).style.width = `${Math.max(2, cortPct)}%`;
+      (root.querySelector('#chemCalmVal') as HTMLElement).textContent = `${calmPct}%`;
+      (root.querySelector('#chemCalmFill') as HTMLElement).style.width = `${Math.max(2, calmPct)}%`;
+
+      const accPct = Math.round(lastSpiderTel.rollingAccuracy * 100);
+      const accBadge = root.querySelector('#spiderAccBadge') as HTMLElement;
+      accBadge.textContent = `ACC ${accPct}%`;
+      accBadge.className = accPct >= 80 ? 'badge-tag badge-g' : accPct >= 55 ? 'badge-tag badge-b' : 'badge-tag badge-r';
+
+      (root.querySelector('#spiderCueBadge') as HTMLElement).textContent = lastSpiderTel.activeCueLabel;
+      (root.querySelector('#spiderEpStat') as HTMLElement).textContent =
+        `${lastSpiderTel.episodeCount} / ${lastSpiderTel.goalsSolved}`;
+      (root.querySelector('#spiderEngramStat') as HTMLElement).textContent =
+        `${lastStats.memory.engramCount} (${lastStats.memory.vetoEngrams})`;
+      (root.querySelector('#spiderPagesStat') as HTMLElement).textContent =
+        `${lastSpiderTel.pagesDiscovered}/${lastSpiderTel.totalPages} · ${lastSpiderTel.trapsAvoided}`;
+      const l0Pct = Math.round(lastStats.layer0Surprise * 100);
+      const netPct = Math.round(lastStats.cascadeSurprise * 100);
+      (root.querySelector('#spiderCascadeStat') as HTMLElement).textContent =
+        `${l0Pct}% → ${netPct}%`;
+      (root.querySelector('#spiderFoveaWord') as HTMLElement).textContent =
+        `${lastSpiderTel.pageSlug} · ${lastSpiderTel.foveaWord}`;
+      (root.querySelector('#spiderTypedLog') as HTMLElement).textContent =
+        lastSpiderTel.typedLog.length > 0 ? lastSpiderTel.typedLog[0] : 'Listening...';
+    }
+
     if (activePage === 'speak') {
       renderLiveOscilloscope(performance.now() / 1000);
       updateSpectrumChart();
@@ -1134,6 +1395,15 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
       (root.querySelector('#statFrozen') as HTMLElement).textContent =
         `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
+
+      const errCascadeEl = root.querySelector('#errCascadeVal') as HTMLElement | null;
+      if (errCascadeEl) {
+        errCascadeEl.textContent = `L0 ${Math.round(lastStats.layer0Surprise * 100)}% → ±64 ${Math.round(lastStats.cascadeSurprise * 100)}%`;
+        (root.querySelector('#errDopa') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
+        (root.querySelector('#errAdren') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
+        (root.querySelector('#errCort') as HTMLElement).textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
+        (root.querySelector('#errEngrams') as HTMLElement).textContent = `${lastStats.memory.engramCount}`;
+      }
 
       // Render continuous signed depth gradient chart (-64..0..+64) grouped into 17 Base-8 octave bins
       const chart = root.querySelector('#depthChart') as HTMLElement;
@@ -1501,6 +1771,67 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     }
     drawMindPage();
     updateUI();
+  });
+
+  // --- Page 3: SPIDER (Closed-Loop Web Crawler, +100 EP Fast-Train & Interactive Prompt) ---
+  const setActiveSpiderModePill = (mode: SpiderMode) => {
+    root.querySelectorAll('.spider-mode-btn').forEach((b) => {
+      b.classList.toggle('is-black', b.getAttribute('data-mode') === mode);
+    });
+  };
+
+  root.querySelectorAll('.spider-mode-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = (btn.getAttribute('data-mode') ?? 'cue') as SpiderMode;
+      spider.setMode(m);
+      setActiveSpiderModePill(m);
+      lastSpiderTel = spider.getTelemetry();
+      drawActivePage();
+      updateUI();
+    });
+  });
+
+  (root.querySelector('#spiderTrainBtn') as HTMLButtonElement).addEventListener('click', () => {
+    lastSpiderTel = spider.trainEpisodes(100);
+    worldString = lastSpiderTel.foveaWord;
+    worldStringInput.value = worldString;
+    lastStats = net.getStats();
+    internalSnap = net.getInternalWorldSnapshot();
+    drawActivePage();
+    updateUI();
+  });
+
+  (root.querySelector('#spiderResetBtn') as HTMLButtonElement).addEventListener('click', () => {
+    spider.resetStats();
+    lastSpiderTel = spider.getTelemetry();
+    lastStats = net.getStats();
+    drawActivePage();
+    updateUI();
+  });
+
+  const spiderPromptInput = root.querySelector('#spiderPromptInput') as HTMLInputElement;
+  const submitSpiderPrompt = () => {
+    const val = spiderPromptInput.value.trim();
+    if (!val) return;
+    spider.setUserPrompt(val);
+    setActiveSpiderModePill('prompt');
+    // Run 6 immediate ticks so spider focuses & responds live to the prompt!
+    for (let i = 0; i < 6; i++) {
+      lastSpiderTel = spider.step(board.chunkError);
+    }
+    worldString = lastSpiderTel.foveaWord;
+    worldStringInput.value = worldString;
+    lastStats = net.getStats();
+    drawActivePage();
+    updateUI();
+  };
+
+  (root.querySelector('#spiderPromptSendBtn') as HTMLButtonElement).addEventListener('click', submitSpiderPrompt);
+  spiderPromptInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      submitSpiderPrompt();
+    }
   });
 
   const depthCutoffSlider = root.querySelector('#depthCutoffSlider') as HTMLInputElement;

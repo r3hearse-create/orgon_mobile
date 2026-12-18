@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>WAVE·CPU v2 — Circle-Ring INHIBIT &amp; Bitwise Resonance PWA</title>
-  <meta name="description" content="Installable 4-page Local Phone PWA for 500k-1M node Circle-Ring outward-branching AI with Pure INHIBIT universal gates, continuous depth gradient layers, 1-bit/3-bit octal RGB Bit-Boards, and Web Audio synthesis." />
+  <title>ORGON — WAVE·CPU v4 Zero-Weight ML &amp; Web Spider PWA</title>
+  <meta name="description" content="Installable Local Phone PWA for 500k-1M node Circle-Ring outward-branching Zero-Weight AI with Exact Positional INHIBIT, Chiral Coordinate Descent, ±64 Subtractive Residual Cascade, D/A/C Neuromodulators, and Foveal Web Spider." />
   <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="WAVE·CPU" />
+  <meta name="apple-mobile-web-app-title" content="ORGON" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20192%20192%22%3E%3Crect%20x%3D%226%22%20y%3D%226%22%20width%3D%22180%22%20height%3D%22180%22%20rx%3D%2244%22%20fill%3D%22%23ffffff%22%20stroke%3D%22%23000000%22%20stroke-width%3D%2210%22%2F%3E%3Ccircle%20cx%3D%2296%22%20cy%3D%2296%22%20r%3D%2252%22%20fill%3D%22none%22%20stroke%3D%22%23000000%22%20stroke-width%3D%226%22%20stroke-dasharray%3D%2210%208%22%2F%3E%3Ccircle%20cx%3D%2252%22%20cy%3D%2296%22%20r%3D%2218%22%20fill%3D%22%23ff0000%22%20stroke%3D%22%23000000%22%20stroke-width%3D%226%22%2F%3E%3Ccircle%20cx%3D%2296%22%20cy%3D%2252%22%20r%3D%2218%22%20fill%3D%22%2300b800%22%20stroke%3D%22%23000000%22%20stroke-width%3D%226%22%2F%3E%3Ccircle%20cx%3D%22140%22%20cy%3D%2296%22%20r%3D%2218%22%20fill%3D%22%230000ff%22%20stroke%3D%22%23000000%22%20stroke-width%3D%226%22%2F%3E%3Ccircle%20cx%3D%2296%22%20cy%3D%22140%22%20r%3D%2218%22%20fill%3D%22%23ffffff%22%20stroke%3D%22%23000000%22%20stroke-width%3D%226%22%2F%3E%3C%2Fsvg%3E" />
   <link rel="apple-touch-icon" href="./icon.svg" />
@@ -141,6 +141,7 @@ body {
 
 .nav-pill.active-world { background: var(--ink); color: var(--bg); }
 .nav-pill.active-mind { background: var(--ink); color: var(--bg); }
+.nav-pill.active-spider { background: var(--ink); color: var(--bg); }
 .nav-pill.active-speak { background: var(--green); color: var(--bg); }
 .nav-pill.active-error { background: var(--red); color: var(--bg); }
 .nav-pill.active-lab { background: var(--blue); color: var(--bg); }
@@ -938,6 +939,91 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Closed-Loop Web Spider Viewport, D/A/C Chemical Gauges & Learning Curve */
+.spider-canvas-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border: 2px solid var(--ink);
+  border-radius: var(--radius-inner);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.spider-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.chem-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chem-card {
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  padding: 6px 8px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.chem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+
+.chem-track {
+  height: 7px;
+  width: 100%;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.chem-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  transition: width 0.1s linear;
+}
+
+.curve-wrap {
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-inner);
+  background: var(--bg);
+  padding: 6px;
+}
+
+.curve-wrap canvas {
+  width: 100%;
+  height: 92px;
+  display: block;
+}
+
+.cascade-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--bg);
+}
+
 /* Mobile-First Thumb Bottom Dock */
 .mobile-dock {
   display: none;
@@ -970,16 +1056,16 @@ body {
     bottom: 10px;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 5px;
-    padding: 7px 8px;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    padding: 7px 6px;
     background: var(--bg);
     border: 2px solid var(--ink);
     border-radius: var(--radius-pill);
     box-shadow: var(--shadow-win);
   }
   .mobile-dock .nav-pill {
-    padding: 7px 4px;
+    padding: 7px 3px;
     font-size: 11px;
     text-align: center;
   }
@@ -1552,10 +1638,93 @@ function synthesizeDirectedOperatorFromBuf(arrBuf, arrOff, arrLen, predBuf, pred
     const P = analyzeWordBufProfile(predBuf, predOff, predLen);
     return synthesizeEditFromProfiles(A, P, excess, deficit);
 }
+function computeExactSequenceSurprise(arrBuf, arrOff, arrLen, predBuf, predOff, predLen) {
+    const nA = Math.max(1, Math.min(MAX_PACKED_SYMS, arrLen));
+    const nP = Math.max(1, Math.min(MAX_PACKED_SYMS, predLen));
+    const maxN = nA > nP ? nA : nP;
+    let diffBits = 0;
+    let unionBits = 0;
+    for(let i = 0; i < maxN; i++){
+        const a = i < nA ? (arrBuf[arrOff + i] & 0x1f) + 1 : 0;
+        const p = i < nP ? (predBuf[predOff + i] & 0x1f) + 1 : 0;
+        const ex = a & ~p;
+        const df = p & ~a;
+        diffBits += popcount32((ex | df) >>> 0);
+        unionBits += popcount32((a | p) >>> 0);
+    }
+    return {
+        diffBits,
+        unionBits: Math.max(1, unionBits),
+        ratio: diffBits / Math.max(1, unionBits)
+    };
+}
+function hashWordBuf64(src, offset, len) {
+    const n = Math.max(1, Math.min(MAX_PACKED_SYMS, len));
+    let h1 = 0x811c9dc5 >>> 0;
+    let h2 = 0x9e3779b9 >>> 0;
+    for(let i = 0; i < n; i++){
+        const s = (src[offset + i] & 0x1f) + 1;
+        h1 = Math.imul(h1 ^ s, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ s + (i << 5), 0x85ebca6b) >>> 0;
+    }
+    h1 ^= h1 >>> 16;
+    h2 ^= h2 >>> 13;
+    return {
+        lo: h1 >>> 0,
+        hi: h2 >>> 0
+    };
+}
 function synthesizeDirectedOperator(arrLo, arrHi, arrLen, predLo, predHi, predLen, excess, deficit) {
     const A = analyzeWordProfile(arrLo, arrHi, arrLen);
     const P = analyzeWordProfile(predLo, predHi, predLen);
     return synthesizeEditFromProfiles(A, P, excess, deficit);
+}
+const _candOutBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _candMeta = {
+    len: 1,
+    mask: 0,
+    slope: 0,
+    halted: false
+};
+function chiralCoordinateDescent(srcBuf, srcOff, srcLen, baseLo, baseHi, baseLen, predBuf, predOff, predLen, predMask, maxLen, directedEdit) {
+    const candidates = [
+        directedEdit,
+        {
+            action: 'flip'
+        },
+        {
+            action: 'trim'
+        },
+        {
+            action: 'append',
+            op: {
+                op: OP_ROT,
+                dir: DIR_B
+            }
+        },
+        {
+            action: 'append',
+            op: {
+                op: OP_APP,
+                dir: DIR_R
+            }
+        }
+    ];
+    let bestG = applyDirectedEditToGenome(baseLo, baseHi, baseLen, directedEdit);
+    let bestLoss = 2.0;
+    for(let i = 0; i < candidates.length; i++){
+        const g = applyDirectedEditToGenome(baseLo, baseHi, baseLen, candidates[i]);
+        evaluateWordBuf(srcBuf, srcOff, srcLen, g.lo, g.hi, g.len, maxLen, _candOutBuf, 0, _candMeta);
+        const maskR = computeRelativeSurprise(_candMeta.mask, predMask).ratio;
+        const seqR = computeExactSequenceSurprise(_candOutBuf, 0, _candMeta.len, predBuf, predOff, predLen).ratio;
+        const loss = (maskR + seqR) * 0.5;
+        if (loss < bestLoss) {
+            bestLoss = loss;
+            bestG = g;
+            if (loss === 0) break;
+        }
+    }
+    return bestG;
 }
 function applyDirectedEditToGenome(lo, hi, len, edit, maxOps = 16) {
     let nLo = lo >>> 0;
@@ -2226,6 +2395,201 @@ class BitBoardEngine {
         }
     }
 }
+// --- src/memory.ts ---
+const ENGRAM_CAPACITY = 2048;
+const ENGRAM_TRUST_MAX = 64;
+const ENGRAM_LOCK_FLOOR = 32;
+class EpisodicWaveMemory {
+    capacity;
+    ctxLo;
+    ctxHi;
+    inMask;
+    inHash;
+    actionId;
+    targetMask;
+    posTrust;
+    negVeto;
+    lastTick;
+    responseWords;
+    count = 0;
+    recalls = 0;
+    ctxHistory = new Uint32Array(8);
+    ctxHead = 0;
+    activeCueHash = 0;
+    ctxKeyLo = 0;
+    ctxKeyHi = 0;
+    constructor(capacity = ENGRAM_CAPACITY){
+        this.capacity = Math.max(128, Math.min(8192, capacity));
+        this.ctxLo = new Uint32Array(this.capacity);
+        this.ctxHi = new Uint32Array(this.capacity);
+        this.inMask = new Uint32Array(this.capacity);
+        this.inHash = new Uint32Array(this.capacity);
+        this.actionId = new Uint8Array(this.capacity);
+        this.targetMask = new Uint32Array(this.capacity);
+        this.posTrust = new Uint8Array(this.capacity);
+        this.negVeto = new Uint8Array(this.capacity);
+        this.lastTick = new Uint32Array(this.capacity);
+        this.responseWords = new Array(this.capacity).fill('');
+    }
+    reset() {
+        this.count = 0;
+        this.recalls = 0;
+        this.ctxHistory.fill(0);
+        this.ctxHead = 0;
+        this.activeCueHash = 0;
+        this.ctxKeyLo = 0;
+        this.ctxKeyHi = 0;
+        this.posTrust.fill(0);
+        this.negVeto.fill(0);
+    }
+    pushContext(wordHash, slowLayerSig, explicitCueHash) {
+        this.ctxHistory[this.ctxHead] = (wordHash ^ Math.imul(slowLayerSig | 1, 0x9e3779b1)) >>> 0;
+        this.ctxHead = this.ctxHead + 1 & 7;
+        if (explicitCueHash !== undefined && explicitCueHash !== 0) {
+            this.activeCueHash = explicitCueHash >>> 0;
+        }
+        let rolling = 0x811c9dc5 >>> 0;
+        for(let i = 0; i < 8; i++){
+            const v = this.ctxHistory[this.ctxHead + i & 7];
+            rolling = Math.imul(rolling ^ v, 0x01000193) >>> 0;
+        }
+        this.ctxKeyLo = (this.activeCueHash !== 0 ? this.activeCueHash : slowLayerSig) >>> 0;
+        this.ctxKeyHi = rolling >>> 0;
+    }
+    clearCue() {
+        this.activeCueHash = 0;
+        this.ctxKeyLo = 0;
+    }
+    recordEpisode(ctxLo, ctxHi, inMask, inHash, action, dopamineGain, vetoPenalty, targetMask, responseWord, tick) {
+        const cLo = ctxLo >>> 0;
+        const cHi = ctxHi >>> 0;
+        const iMask = inMask >>> 0;
+        const iHash = inHash >>> 0;
+        const act = action & 0xff;
+        let slot = -1;
+        for(let i = 0; i < this.count; i++){
+            if (this.inHash[i] === iHash && this.actionId[i] === act && this.ctxLo[i] === cLo) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot === -1) {
+            if (this.count < this.capacity) {
+                slot = this.count++;
+            } else {
+                let worstIdx = -1;
+                let worstScore = 9999;
+                for(let i = 0; i < this.count; i++){
+                    const locked = this.posTrust[i] >= ENGRAM_LOCK_FLOOR || this.negVeto[i] >= ENGRAM_LOCK_FLOOR;
+                    if (locked) continue;
+                    const sc = this.posTrust[i] + this.negVeto[i];
+                    if (sc < worstScore) {
+                        worstScore = sc;
+                        worstIdx = i;
+                    }
+                }
+                slot = worstIdx !== -1 ? worstIdx : tick % this.capacity;
+            }
+            this.ctxLo[slot] = cLo;
+            this.ctxHi[slot] = cHi;
+            this.inMask[slot] = iMask;
+            this.inHash[slot] = iHash;
+            this.actionId[slot] = act;
+            this.posTrust[slot] = 0;
+            this.negVeto[slot] = 0;
+        }
+        this.targetMask[slot] = targetMask >>> 0;
+        this.lastTick[slot] = tick >>> 0;
+        if (responseWord) {
+            this.responseWords[slot] = responseWord;
+        }
+        if (dopamineGain > 0) {
+            const delta = Math.max(4, Math.min(16, Math.round(dopamineGain * 16)));
+            this.posTrust[slot] = Math.min(ENGRAM_TRUST_MAX, this.posTrust[slot] + delta);
+            if (this.negVeto[slot] > 0) {
+                this.negVeto[slot] = Math.max(0, this.negVeto[slot] - (delta >> 1));
+            }
+        }
+        if (vetoPenalty > 0) {
+            const delta = Math.max(4, Math.min(16, Math.round(vetoPenalty * 16)));
+            this.negVeto[slot] = Math.min(ENGRAM_TRUST_MAX, this.negVeto[slot] + delta);
+            if (this.posTrust[slot] > 0 && this.posTrust[slot] < ENGRAM_LOCK_FLOOR) {
+                this.posTrust[slot] = Math.max(0, this.posTrust[slot] - (delta >> 1));
+            }
+        }
+        return slot;
+    }
+    queryActions(ctxLo, inMask, inHash, numActions) {
+        const cLo = ctxLo >>> 0;
+        const iMask = inMask >>> 0;
+        const iHash = inHash >>> 0;
+        const out = [];
+        for(let a = 0; a < numActions; a++){
+            out.push({
+                action: a,
+                netScore: 0,
+                posTrust: 0,
+                negVeto: 0,
+                confidence: 0,
+                vetoed: false,
+                responseWord: '',
+                matchedEngramId: -1
+            });
+        }
+        let anyRecall = false;
+        for(let i = 0; i < this.count; i++){
+            const act = this.actionId[i];
+            if (act >= numActions) continue;
+            const exactInput = this.inHash[i] === iHash;
+            const exactCtx = this.ctxLo[i] === cLo;
+            let sim = 0;
+            if (exactInput && exactCtx) {
+                sim = 1.0;
+            } else if (exactInput && (this.ctxLo[i] === 0 || cLo === 0)) {
+                sim = 0.625;
+            } else if (exactCtx) {
+                const diff = popcount32((this.inMask[i] ^ iMask) >>> 0);
+                const maskSim = 1 - diff / 32;
+                if (maskSim >= 0.75) sim = maskSim * 0.5;
+            } else if (exactInput) {
+                sim = this.posTrust[i] >= ENGRAM_LOCK_FLOOR && this.negVeto[i] === 0 ? 0.25 : 0.125;
+            }
+            if (sim <= 0) continue;
+            const pos = this.posTrust[i];
+            const neg = this.negVeto[i];
+            const rawNet = (pos - neg) / ENGRAM_TRUST_MAX * sim;
+            const conf = Math.max(pos, neg) / ENGRAM_TRUST_MAX * sim;
+            const cur = out[act];
+            if (conf > cur.confidence || conf === cur.confidence && Math.abs(rawNet) > Math.abs(cur.netScore)) {
+                cur.netScore = rawNet;
+                cur.posTrust = pos;
+                cur.negVeto = neg;
+                cur.confidence = conf;
+                cur.vetoed = neg > pos && neg >= 8 && sim >= 0.5;
+                cur.responseWord = this.responseWords[i];
+                cur.matchedEngramId = i;
+                anyRecall = true;
+            }
+        }
+        if (anyRecall) this.recalls++;
+        return out;
+    }
+    getStats() {
+        let perm = 0;
+        let veto = 0;
+        for(let i = 0; i < this.count; i++){
+            if (this.posTrust[i] >= ENGRAM_LOCK_FLOOR) perm++;
+            if (this.negVeto[i] > this.posTrust[i] && this.negVeto[i] >= 8) veto++;
+        }
+        return {
+            engramCount: this.count,
+            permanentEngrams: perm,
+            vetoEngrams: veto,
+            recalls: this.recalls,
+            ramBytes: this.capacity * 31
+        };
+    }
+}
 // --- src/network.ts ---
 const ROLE_CRYSTALLIZED = 0;
 const ROLE_INPUT_PORT = 1;
@@ -2355,11 +2719,25 @@ class WaveSoANetwork {
     pruneThreshold;
     inputPortIds = [];
     motorPortIds = [];
+    memory = new EpisodicWaveMemory();
+    chemicals = {
+        dopamine: 0,
+        adrenaline: 0,
+        cortisol: 0,
+        calm: 1
+    };
+    lastLayer0Surprise = 0.5;
+    lastCascadeSurprise = 0.5;
+    lastResidualPlusMask = 0;
+    lastResidualMinusMask = 0;
     rng;
     lastMotorWord = 'A';
     lastDeepestWord = 'A';
     lastDeepestZ = 0;
     lastAvgSurprise = 0.5;
+    prevAvgSurprise = 0.5;
+    prevWorldSlope = 0;
+    slowLayerSig = 0;
     lastChunkError = null;
     depthTermCounts = new Uint32Array(LAYER_COUNT);
     depthSurpriseSum = new Float32Array(LAYER_COUNT);
@@ -2760,7 +3138,7 @@ class WaveSoANetwork {
         }
         return len;
     }
-    step(worldString, spatialChunkError) {
+    step(worldString, spatialChunkError, externalDopamine = 0, externalCortisol = 0) {
         this.tick++;
         const stamp = this.tick;
         if (spatialChunkError !== undefined) {
@@ -2769,6 +3147,10 @@ class WaveSoANetwork {
         const wLen = packWordGroupToBuf(worldString, _worldBuf, 0, MAX_PACKED_SYMS);
         evaluateWordBuf(_worldBuf, 0, wLen, 0, 0, 0, MAX_PACKED_SYMS, _evalBuf, 0, _evalMeta);
         const worldMask = _evalMeta.mask;
+        const worldSlope = _evalMeta.slope;
+        const polarityFlip = this.tick > 1 && this.prevWorldSlope * worldSlope < 0;
+        this.prevWorldSlope = worldSlope;
+        const worldHash = hashWordBuf64(_worldBuf, 0, wLen);
         for(let i = 0; i < this.activeBranchCount; i++){
             const bId = this.activeBranchIds[i];
             const p = this.brPulse[bId];
@@ -2794,8 +3176,9 @@ class WaveSoANetwork {
             this.termPredLen[mid] = wLen;
             this.termPredMask[mid] = worldMask;
         }
+        const cortisolSproutBoost = this.chemicals.cortisol > 0.5 ? 2 : 0;
         if (this.growthPerTick > 0 && this.branchCount < this.maxNodes) {
-            this.growBurst(this.growthPerTick, worldString);
+            this.growBurst(this.growthPerTick + cortisolSproutBoost, worldString);
         }
         let activeCount = 0;
         let surpriseSum = 0;
@@ -2805,10 +3188,13 @@ class WaveSoANetwork {
         this.depthActiveCount.fill(0);
         this.depthBestErr.fill(255);
         this.motorFiredMask = 0;
+        const effFireThresh = Math.max(OCTAVE_SQ >> 1, Math.round(MOTOR_FIRE_THRESHOLD * (1 - this.chemicals.adrenaline * 0.5)));
         let bestFiredMotorId = -1;
         let bestFiredSurprise = 99;
         let bestAnyMotorId = this.motorPortIds[0] ?? 0;
         let bestAnySurprise = 99;
+        let bestL0Mask = 0;
+        let bestL0Ratio = 2.0;
         let motorResonanceCredit = 0;
         const touchedMotorBranches = new Set();
         for(let i = 0; i < this.motorPortIds.length; i++){
@@ -2817,8 +3203,12 @@ class WaveSoANetwork {
             let chargeGain = 0;
             while(bId !== -1 && activeCount < this.activeBranchIds.length){
                 touchedMotorBranches.add(bId);
-                const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask);
+                const relRatio = this.scoreBranchReceiptInhibit(bId, worldMask, _worldBuf, 0, wLen);
                 surpriseSum += relRatio;
+                if (relRatio < bestL0Ratio) {
+                    bestL0Ratio = relRatio;
+                    bestL0Mask = this.brOutMask[bId];
+                }
                 if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
                 this.brPulse[bId] = 255;
                 this.activeBranchIds[activeCount++] = bId;
@@ -2828,15 +3218,15 @@ class WaveSoANetwork {
             this.resolveConvergentTerminal(mId);
             bId = this.termFirstIn[mId];
             while(bId !== -1){
-                this.forwardBranchSignal(bId);
+                this.forwardBranchSignal(bId, 0, 0);
                 bId = this.brNextIn[bId];
             }
             this.commitWinningPrediction(mId);
             this.termLastHopTick[mId] = stamp;
             const leaked = this.termFireCharge[mId] * (OCTAVE - 1) >> 3;
             const nextCharge = Math.min(MOTOR_FIRE_THRESHOLD * 3, leaked + Math.min(MOTOR_FIRE_THRESHOLD, chargeGain));
-            if (nextCharge >= MOTOR_FIRE_THRESHOLD) {
-                this.termFireCharge[mId] = nextCharge - MOTOR_FIRE_THRESHOLD;
+            if (nextCharge >= effFireThresh) {
+                this.termFireCharge[mId] = nextCharge - effFireThresh;
                 this.termFiredTick[mId] = stamp;
                 this.motorFiredMask |= 1 << i;
                 this.totalMotorFires++;
@@ -2864,28 +3254,61 @@ class WaveSoANetwork {
                 this.depthBestTerm[LAYER_ZERO_IDX] = mId;
             }
         }
+        const resPlus = inhibit32(worldMask, bestL0Mask);
+        const resMinus = inhibit32(bestL0Mask, worldMask);
+        this.lastResidualPlusMask = resPlus;
+        this.lastResidualMinusMask = resMinus;
+        const l0MaskSurprise = computeRelativeSurprise(bestL0Mask, worldMask).ratio;
+        this.lastLayer0Surprise = l0MaskSurprise;
         const touchedTerminals = new Set();
         const deferredNext = [];
+        let cascadeMask = bestL0Mask;
+        let cascadeErr = l0MaskSurprise;
+        let slowSigAccum = 0;
         for(let i = 0; i < this.waveCurCount && activeCount < budget; i++){
             const bId = this.waveCur[i];
             if (touchedMotorBranches.has(bId)) continue;
             const z = this.brZ[bId];
             const zIdx = depthToIdx(z);
-            const stride = speedStrideForDepth(z);
+            const baseStride = speedStrideForDepth(z);
+            const stride = this.chemicals.adrenaline > 0.5 ? Math.max(1, baseStride >> 1) : baseStride;
             if (this.tick % stride !== 0) {
                 if (deferredNext.length < budget) deferredNext.push(bId);
                 continue;
             }
             const dstId = this.brDst[bId];
-            const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId]);
+            const relRatio = this.scoreBranchReceiptInhibit(bId, this.termPredMask[dstId], this.termPredSyms, dstId * WORD_STRIDE, this.termPredLen[dstId]);
             surpriseSum += relRatio;
             if (this.brFlags[bId] & FLAG_FROZEN) frozenCount++;
             this.depthSurpriseSum[zIdx] += relRatio;
             this.depthSurpriseN[zIdx]++;
-            this.forwardBranchSignal(bId);
+            this.forwardBranchSignal(bId, resPlus, resMinus);
             this.brPulse[bId] = 255;
             this.activeBranchIds[activeCount++] = bId;
             touchedTerminals.add(dstId);
+            const bMask = this.brOutMask[bId];
+            if (z > 0 && resPlus !== 0) {
+                const candPlus = (cascadeMask | bMask & resPlus) >>> 0;
+                const candErr = computeRelativeSurprise(candPlus, worldMask).ratio;
+                if (candErr < cascadeErr) {
+                    cascadeMask = candPlus;
+                    cascadeErr = candErr;
+                }
+            } else if (z < 0 && resMinus !== 0) {
+                const candMinus = inhibit32(cascadeMask, bMask & resMinus);
+                const candErr = computeRelativeSurprise(candMinus, worldMask).ratio;
+                if (candErr < cascadeErr) {
+                    cascadeMask = candMinus;
+                    cascadeErr = candErr;
+                }
+            }
+            if (Math.abs(z) >= 2) {
+                slowSigAccum = (slowSigAccum ^ Math.imul(bMask | 1, (z + 65) * 2654435761)) >>> 0;
+            }
+        }
+        this.lastCascadeSurprise = cascadeErr;
+        if (slowSigAccum !== 0) {
+            this.slowLayerSig = slowSigAccum >>> 0;
         }
         this.waveNextCount = 0;
         const nextStamp = stamp + 1;
@@ -2915,14 +3338,16 @@ class WaveSoANetwork {
             }
             this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
         }
-        if (motorResonanceCredit !== 0) {
+        const effectiveCredit = externalDopamine > 0.2 ? 1 : externalCortisol > 0.35 ? -1 : motorResonanceCredit;
+        if (effectiveCredit !== 0) {
+            const dopaGainMult = 1 + Math.round(this.chemicals.dopamine * 2);
             for(let i = 0; i < activeCount; i++){
                 const bId = this.activeBranchIds[i];
                 const elig = this.brEligibility[bId];
                 if (elig === 0) continue;
                 const isPerm = (this.brFlags[bId] & FLAG_PERMANENT) !== 0;
-                if (motorResonanceCredit > 0) {
-                    const bonus = elig >= OCTAVE >> 1 ? 2 : 1;
+                if (effectiveCredit > 0) {
+                    const bonus = (elig >= OCTAVE >> 1 ? 2 : 1) * dopaGainMult;
                     this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + bonus);
                     const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[bId] + bonus);
                     this.brConsolidation[bId] = nextCons;
@@ -2932,7 +3357,9 @@ class WaveSoANetwork {
                     }
                 } else if (!isPerm) {
                     if (this.brTrust[bId] > 1) this.brTrust[bId]--;
-                    if (this.brConsolidation[bId] > 0) this.brConsolidation[bId]--;
+                    if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < TRUST_INIT) {
+                        this.brConsolidation[bId]--;
+                    }
                 }
             }
         }
@@ -2943,7 +3370,20 @@ class WaveSoANetwork {
         this.waveNextCount = 0;
         this.activeBranchCount = activeCount;
         this.frozenBranches = frozenCount;
-        this.lastAvgSurprise = activeCount > 0 ? surpriseSum / activeCount : 0;
+        const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
+        this.lastAvgSurprise = curAvg;
+        const progress = Math.max(0, this.prevAvgSurprise - curAvg);
+        const spike = Math.max(0, curAvg - this.prevAvgSurprise);
+        this.prevAvgSurprise = curAvg;
+        const clamp01 = (v)=>v < 0 ? 0 : v > 1 ? 1 : v;
+        const rawDopa = progress * 4 + (motorResonanceCredit > 0 ? 0.25 : 0) + externalDopamine;
+        this.chemicals.dopamine = clamp01(this.chemicals.dopamine * 0.625 + rawDopa * 0.375 + externalDopamine * 0.5);
+        const rawAdren = spike * 4 + (polarityFlip ? 0.5 : 0) + (externalCortisol > 0.35 ? 0.375 : 0);
+        this.chemicals.adrenaline = clamp01(this.chemicals.adrenaline * 0.5 + rawAdren * 0.5 + (polarityFlip ? 0.25 : 0));
+        const unresolved = curAvg > 0.25 && progress <= 0.005 ? curAvg : 0;
+        this.chemicals.cortisol = clamp01(this.chemicals.cortisol * (7 / OCTAVE) + (unresolved + externalCortisol) * (1 / OCTAVE) + externalCortisol * 0.25);
+        this.chemicals.calm = clamp01((1 - curAvg) * (1 - this.chemicals.adrenaline * 0.75) * (1 - this.chemicals.cortisol * 0.5));
+        this.memory.pushContext(worldHash.lo, this.slowLayerSig);
         const activeMotorId = bestFiredMotorId !== -1 ? bestFiredMotorId : this.totalMotorFires === 0 ? bestAnyMotorId : -1;
         if (activeMotorId !== -1) {
             this.lastMotorWord = this.getTerminalWord(activeMotorId);
@@ -2965,13 +3405,18 @@ class WaveSoANetwork {
         }
         return this.termFirstIn[tId];
     }
-    scoreBranchReceiptInhibit(bId, targetMask) {
+    scoreBranchReceiptInhibit(bId, targetMask, targetBuf, targetOff = 0, targetLen = 0) {
         const rel = computeRelativeSurprise(this.brOutMask[bId], targetMask);
-        const ratioFixed = Math.min(OCTAVE_SQ, Math.round(rel.ratio * OCTAVE_SQ));
+        let blendedRatio = rel.ratio;
+        if (targetBuf && targetLen > 0) {
+            const seq = computeExactSequenceSurprise(this.brOutSyms, bId * WORD_STRIDE, this.brOutLen[bId], targetBuf, targetOff, targetLen);
+            blendedRatio = (rel.ratio + seq.ratio) * 0.5;
+        }
+        const ratioFixed = Math.min(OCTAVE_SQ, Math.round(blendedRatio * OCTAVE_SQ));
         this.brSurpriseBits[bId] = rel.diffBits;
         this.brSurpriseRatio[bId] = ratioFixed;
         this.brFlags[bId] |= FLAG_ACTIVE;
-        if (rel.diffBits === 0) {
+        if (blendedRatio === 0) {
             this.brTrust[bId] = Math.min(TRUST_MAX, this.brTrust[bId] + OCTAVE);
             this.brFlags[bId] |= FLAG_FROZEN;
         } else if (ratioFixed <= OCTAVE) {
@@ -2980,13 +3425,25 @@ class WaveSoANetwork {
         } else {
             this.brFlags[bId] &= ~FLAG_FROZEN;
         }
-        return rel.ratio;
+        return blendedRatio;
     }
-    forwardBranchSignal(bId) {
+    forwardBranchSignal(bId, resPlusMask, resMinusMask) {
         const srcId = this.brSrc[bId];
         const z = this.brZ[bId];
         const maxLen = maxLenForDepth(z);
-        evaluateWordBuf(this.termArrSyms, srcId * WORD_STRIDE, this.termArrLen[srcId], this.brGenomeLo[bId], this.brGenomeHi[bId], this.brGenomeLen[bId], maxLen, this.brOutSyms, bId * WORD_STRIDE, _evalMeta);
+        let inBuf = this.termArrSyms;
+        let inOff = srcId * WORD_STRIDE;
+        let inLen = this.termArrLen[srcId];
+        if (this.termZ[srcId] === 0 && z > 0 && resPlusMask !== 0) {
+            inBuf = _scratchBuf;
+            inOff = 0;
+            inLen = surpriseMaskToBuf(resPlusMask, _scratchBuf, 0);
+        } else if (this.termZ[srcId] === 0 && z < 0 && resMinusMask !== 0) {
+            inBuf = _scratchBuf;
+            inOff = 0;
+            inLen = surpriseMaskToBuf(resMinusMask, _scratchBuf, 0);
+        }
+        evaluateWordBuf(inBuf, inOff, inLen, this.brGenomeLo[bId], this.brGenomeHi[bId], this.brGenomeLen[bId], maxLen, this.brOutSyms, bId * WORD_STRIDE, _evalMeta);
         this.brOutLen[bId] = _evalMeta.len;
         this.brOutMask[bId] = _evalMeta.mask;
     }
@@ -3055,6 +3512,8 @@ class WaveSoANetwork {
         this.termSurpriseBits[tId] = bestErr;
         const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
         const spatialLockedBonus = spatialErr < 1 / OCTAVE ? 1 : 0;
+        const dopaMult = 1 + Math.round(this.chemicals.dopamine * 2);
+        const noveltyFloor = 1 / OCTAVE + this.chemicals.cortisol * (2 / OCTAVE);
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && bestRatio > 3 * OCTAVE && (this.tick & OCTAVE - 1) === 0) {
             const bLen = this.brOutLen[bestId];
             this.copySyms(this.brOutSyms, bestId * WORD_STRIDE, this.termPredSyms, tId * WORD_STRIDE, bLen);
@@ -3070,7 +3529,7 @@ class WaveSoANetwork {
                 this.brEligibility[cur] = OCTAVE;
                 if (bestRatio <= OCTAVE) {
                     this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + OCTAVE);
-                    const gain = (bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2;
+                    const gain = ((bestErr === 0 ? OCTAVE * 2 : OCTAVE) + spatialLockedBonus * 2) * dopaMult;
                     const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + gain);
                     this.brConsolidation[cur] = nextCons;
                     if (!isPerm && (nextCons >= CONSOLIDATION_THRESHOLD || this.brTrust[cur] >= TRUST_MAX)) {
@@ -3080,7 +3539,7 @@ class WaveSoANetwork {
                     }
                 } else if (bestRatio <= 3 * OCTAVE) {
                     this.brTrust[cur] = Math.min(TRUST_MAX, this.brTrust[cur] + 2);
-                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1));
+                    const nextCons = Math.min(CONSOLIDATION_THRESHOLD, this.brConsolidation[cur] + (OCTAVE >> 1) * dopaMult);
                     this.brConsolidation[cur] = nextCons;
                     if (!isPerm && nextCons >= CONSOLIDATION_THRESHOLD) {
                         this.brFlags[cur] |= FLAG_PERMANENT;
@@ -3108,9 +3567,10 @@ class WaveSoANetwork {
                     const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
                     if (!isFrozen && this.brTrust[cur] <= this.pruneThreshold && (this.tick + cur & OCTAVE - 1) === 0) {
                         let nextG;
-                        if (this.rng() >= 1 / OCTAVE) {
+                        if (this.rng() >= noveltyFloor) {
                             const edit = synthesizeDirectedOperatorFromBuf(this.brOutSyms, bestId * WORD_STRIDE, this.brOutLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], bestExcess, bestDeficit);
-                            nextG = applyDirectedEditToGenome(this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], edit);
+                            const srcId = this.brSrc[bestId];
+                            nextG = chiralCoordinateDescent(this.termArrSyms, srcId * WORD_STRIDE, this.termArrLen[srcId], this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], targetMask, maxLenForDepth(this.brZ[cur]), edit);
                         } else {
                             nextG = this.randomChiralGenome(OCTAVE + (this.rng() * (OCTAVE + 1) | 0));
                         }
@@ -3395,6 +3855,7 @@ class WaveSoANetwork {
                 avgSurprise: this.depthSurpriseN[idx] > 0 ? this.depthSurpriseSum[idx] / this.depthSurpriseN[idx] : 0
             });
         }
+        const memStats = this.memory.getStats();
         return {
             tick: this.tick,
             terminalCount: this.termCount,
@@ -3408,9 +3869,20 @@ class WaveSoANetwork {
             prunedCount: this.prunedCount,
             crystallizedCount: this.crystallizedCount,
             snappedCount: this.snappedCount,
-            brainBytesAllocated,
-            brainBytesUsed,
+            brainBytesAllocated: brainBytesAllocated + memStats.ramBytes,
+            brainBytesUsed: brainBytesUsed + memStats.engramCount * 31,
             avgSurprise: this.lastAvgSurprise,
+            layer0Surprise: this.lastLayer0Surprise,
+            cascadeSurprise: this.lastCascadeSurprise,
+            residualPlusBits: popcount32(this.lastResidualPlusMask),
+            residualMinusBits: popcount32(this.lastResidualMinusMask),
+            chemicals: {
+                dopamine: this.chemicals.dopamine,
+                adrenaline: this.chemicals.adrenaline,
+                cortisol: this.chemicals.cortisol,
+                calm: this.chemicals.calm
+            },
+            memory: memStats,
             motorWord: this.lastMotorWord,
             motorFiredMask: this.motorFiredMask,
             totalMotorFires: this.totalMotorFires,
@@ -3419,6 +3891,988 @@ class WaveSoANetwork {
             depthProfile
         };
     }
+}
+// --- src/spider.ts ---
+const SPIDER_ACT_UP = 0;
+const SPIDER_ACT_DOWN = 1;
+const SPIDER_ACT_LEFT = 2;
+const SPIDER_ACT_RIGHT = 3;
+const SPIDER_ACT_CLICK = 4;
+const SPIDER_ACT_BACK = 5;
+const SPIDER_ACT_TYPE = 6;
+const SPIDER_ACT_CHIRP = 7;
+const SPIDER_NUM_ACTIONS = 8;
+const SPIDER_ACTION_LABELS = [
+    'GAZE ↑',
+    'GAZE ↓',
+    'GAZE ←',
+    'GAZE →',
+    'CLICK',
+    'BACK',
+    'TYPE',
+    'CHIRP'
+];
+const _spiderWordBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _spiderEvalBuf = new Uint8Array(MAX_PACKED_SYMS);
+const _spiderMeta = {
+    len: 1,
+    mask: 0,
+    slope: 0,
+    halted: false
+};
+function spiderCreateRng(seed) {
+    let a = seed >>> 0;
+    return ()=>{
+        a = a + 0x6d2b79f5 >>> 0;
+        let t = Math.imul(a ^ a >>> 15, 1 | a);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+}
+function encodeTextToWaveWord(text) {
+    const clean = text.toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
+    if (!clean) return 'ABC';
+    if (clean === 'RED') return 'ABCDEF';
+    if (clean === 'BLUE') return 'AFEDCB';
+    const words = clean.split(/\s+/).slice(0, 3);
+    const encoded = [];
+    for(let w = 0; w < words.length; w++){
+        const raw = words[w];
+        let out = 'A';
+        for(let i = 0; i < Math.min(7, raw.length); i++){
+            const code = raw.charCodeAt(i);
+            const oct = code >= 65 && code <= 90 ? code - 65 & 7 : code & 7;
+            out += String.fromCharCode(65 + oct);
+        }
+        encoded.push(out);
+    }
+    return encoded.join(' ');
+}
+function hashSpiderWord(word) {
+    const len = packWordGroupToBuf(word, _spiderWordBuf, 0, MAX_PACKED_SYMS);
+    evaluateWordBuf(_spiderWordBuf, 0, len, 0, 0, 0, MAX_PACKED_SYMS, _spiderEvalBuf, 0, _spiderMeta);
+    const h = hashWordBuf64(_spiderWordBuf, 0, len);
+    return {
+        mask: _spiderMeta.mask >>> 0,
+        hash: h.lo >>> 0
+    };
+}
+function mixHash32(a, b) {
+    let x = (a ^ Math.imul((b | 1) >>> 0, 0x9e3779b1)) >>> 0;
+    x ^= x >>> 16;
+    x = Math.imul(x, 0x85ebca6b) >>> 0;
+    x ^= x >>> 13;
+    return x >>> 0;
+}
+const CUE_HASH_RED = mixHash32(0x52454401, 11);
+const CUE_HASH_BLUE = mixHash32(0x424c5502, 29);
+class MiniWebSpiderEnv {
+    pages;
+    pageId = 1;
+    history = [];
+    gx = 0.5;
+    gy = 0.25;
+    foveaR = 0.19;
+    hiddenCue = 'RED';
+    userPrompt = '';
+    userPromptWave = 'ABC';
+    cueSeenThisTrial = false;
+    visitedPagesMask = 0;
+    visitedElements = new Set();
+    rng;
+    constructor(seed = 4096){
+        this.rng = spiderCreateRng(seed);
+        this.pages = [
+            {
+                id: 0,
+                slug: '/home',
+                title: 'ORGON PORTAL',
+                ambientWord: 'AB BA',
+                elements: [
+                    {
+                        id: 'home_cue',
+                        label: 'CUE HUB',
+                        kind: 'link',
+                        x: 0.28,
+                        y: 0.30,
+                        w: 0.34,
+                        h: 0.16,
+                        targetPage: 1,
+                        waveWord: 'ABC',
+                        color: '#0000FF'
+                    },
+                    {
+                        id: 'home_arch',
+                        label: 'ARCHIVE',
+                        kind: 'link',
+                        x: 0.72,
+                        y: 0.30,
+                        w: 0.34,
+                        h: 0.16,
+                        targetPage: 3,
+                        waveWord: 'ABD',
+                        color: '#000000'
+                    },
+                    {
+                        id: 'home_snd',
+                        label: 'SOUND LAB',
+                        kind: 'link',
+                        x: 0.28,
+                        y: 0.70,
+                        w: 0.34,
+                        h: 0.16,
+                        targetPage: 4,
+                        waveWord: 'ACEG',
+                        color: '#00B800'
+                    },
+                    {
+                        id: 'home_term',
+                        label: 'TYPE TERM',
+                        kind: 'link',
+                        x: 0.72,
+                        y: 0.70,
+                        w: 0.34,
+                        h: 0.16,
+                        targetPage: 7,
+                        waveWord: 'ADG',
+                        color: '#0000FF'
+                    }
+                ]
+            },
+            {
+                id: 1,
+                slug: '/cue',
+                title: 'SIGNAL CUE HUB',
+                ambientWord: 'ABC',
+                elements: [
+                    {
+                        id: 'cue_banner',
+                        label: 'CUE: RED',
+                        kind: 'cue',
+                        x: 0.50,
+                        y: 0.26,
+                        w: 0.54,
+                        h: 0.18,
+                        waveWord: 'ABCDEF',
+                        color: '#FF0000'
+                    },
+                    {
+                        id: 'cue_gate',
+                        label: 'ENTER GATE',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.68,
+                        w: 0.44,
+                        h: 0.18,
+                        targetPage: 2,
+                        waveWord: 'ABCD',
+                        color: '#0000FF'
+                    }
+                ]
+            },
+            {
+                id: 2,
+                slug: '/gate',
+                title: 'CHOICE GATE',
+                ambientWord: 'AB BA',
+                elements: [
+                    {
+                        id: 'gate_red',
+                        label: '[RED]',
+                        kind: 'link',
+                        x: 0.25,
+                        y: 0.50,
+                        w: 0.30,
+                        h: 0.22,
+                        targetPage: 6,
+                        waveWord: 'ABB',
+                        color: '#FF0000'
+                    },
+                    {
+                        id: 'gate_blue',
+                        label: '[BLUE]',
+                        kind: 'link',
+                        x: 0.75,
+                        y: 0.50,
+                        w: 0.30,
+                        h: 0.22,
+                        targetPage: 6,
+                        waveWord: 'ACC',
+                        color: '#0000FF'
+                    },
+                    {
+                        id: 'gate_back',
+                        label: 'PORTAL',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.82,
+                        w: 0.30,
+                        h: 0.14,
+                        targetPage: 0,
+                        waveWord: 'AA',
+                        color: '#000000'
+                    }
+                ]
+            },
+            {
+                id: 3,
+                slug: '/archive',
+                title: 'GLYPH ARCHIVE',
+                ambientWord: 'ABBC',
+                elements: [
+                    {
+                        id: 'arch_lore',
+                        label: 'READ GLYPH',
+                        kind: 'lore',
+                        x: 0.30,
+                        y: 0.32,
+                        w: 0.34,
+                        h: 0.16,
+                        waveWord: 'ABCDE',
+                        color: '#00B800'
+                    },
+                    {
+                        id: 'arch_trap',
+                        label: 'GLITCH LINK',
+                        kind: 'trap',
+                        x: 0.72,
+                        y: 0.32,
+                        w: 0.32,
+                        h: 0.16,
+                        targetPage: 5,
+                        waveWord: 'AHHH',
+                        color: '#FF0000'
+                    },
+                    {
+                        id: 'arch_snd',
+                        label: 'TO SOUND',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.72,
+                        w: 0.36,
+                        h: 0.16,
+                        targetPage: 4,
+                        waveWord: 'ACE',
+                        color: '#0000FF'
+                    }
+                ]
+            },
+            {
+                id: 4,
+                slug: '/sound',
+                title: 'ACOUSTIC BEACON',
+                ambientWord: 'ACEG GECA',
+                elements: [
+                    {
+                        id: 'snd_beacon',
+                        label: 'CHIRP ECHO',
+                        kind: 'sound',
+                        x: 0.50,
+                        y: 0.32,
+                        w: 0.48,
+                        h: 0.18,
+                        waveWord: 'ABCDEFGFEDCBA',
+                        color: '#00B800'
+                    },
+                    {
+                        id: 'snd_term',
+                        label: 'TO TERMINAL',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.72,
+                        w: 0.40,
+                        h: 0.16,
+                        targetPage: 7,
+                        waveWord: 'ADG',
+                        color: '#0000FF'
+                    }
+                ]
+            },
+            {
+                id: 5,
+                slug: '/trap',
+                title: 'DEAD-END TRAP',
+                ambientWord: 'AHGFE',
+                elements: [
+                    {
+                        id: 'trap_esc',
+                        label: 'ESCAPE BACK',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.55,
+                        w: 0.46,
+                        h: 0.20,
+                        targetPage: 0,
+                        waveWord: 'A',
+                        color: '#FF0000'
+                    }
+                ]
+            },
+            {
+                id: 6,
+                slug: '/vault',
+                title: 'HARMONIC VAULT',
+                ambientWord: 'ABC CBA',
+                elements: [
+                    {
+                        id: 'vault_next',
+                        label: 'NEXT TRIAL',
+                        kind: 'vault',
+                        x: 0.50,
+                        y: 0.52,
+                        w: 0.46,
+                        h: 0.20,
+                        targetPage: 1,
+                        waveWord: 'ABCDEF',
+                        color: '#00B800'
+                    }
+                ]
+            },
+            {
+                id: 7,
+                slug: '/term',
+                title: 'TYPE TERMINAL',
+                ambientWord: 'ADG',
+                elements: [
+                    {
+                        id: 'term_input',
+                        label: 'PROMPT BOX',
+                        kind: 'input',
+                        x: 0.50,
+                        y: 0.36,
+                        w: 0.56,
+                        h: 0.20,
+                        waveWord: 'ABCD',
+                        color: '#0000FF'
+                    },
+                    {
+                        id: 'term_home',
+                        label: 'HOME',
+                        kind: 'link',
+                        x: 0.50,
+                        y: 0.74,
+                        w: 0.34,
+                        h: 0.15,
+                        targetPage: 0,
+                        waveWord: 'AB',
+                        color: '#000000'
+                    }
+                ]
+            }
+        ];
+        this.startTrial('cue');
+    }
+    syncCueBanner() {
+        const banner = this.pages[1].elements[0];
+        if (this.hiddenCue === 'RED') {
+            banner.label = 'CUE: RED';
+            banner.waveWord = 'ABCDEF';
+            banner.color = '#FF0000';
+        } else {
+            banner.label = 'CUE: BLUE';
+            banner.waveWord = 'AFEDCB';
+            banner.color = '#0000FF';
+        }
+    }
+    startTrial(mode) {
+        this.hiddenCue = this.rng() < 0.5 ? 'RED' : 'BLUE';
+        this.syncCueBanner();
+        this.cueSeenThisTrial = false;
+        this.history = [];
+        if (mode === 'cue') {
+            this.pageId = 1;
+            this.gx = 0.5;
+            this.gy = 0.26;
+        } else if (mode === 'prompt') {
+            this.pageId = this.userPrompt.toUpperCase() === 'RED' || this.userPrompt.toUpperCase() === 'BLUE' ? 1 : 7;
+            if (this.userPrompt.toUpperCase() === 'RED') {
+                this.hiddenCue = 'RED';
+                this.syncCueBanner();
+            } else if (this.userPrompt.toUpperCase() === 'BLUE') {
+                this.hiddenCue = 'BLUE';
+                this.syncCueBanner();
+            }
+            this.gx = 0.5;
+            this.gy = this.pageId === 1 ? 0.26 : 0.36;
+        } else {
+            this.pageId = 0;
+            this.gx = 0.5;
+            this.gy = 0.5;
+        }
+        this.visitedPagesMask |= 1 << this.pageId;
+    }
+    getCurrentPage() {
+        return this.pages[this.pageId];
+    }
+    getFocusedElement() {
+        const page = this.getCurrentPage();
+        let best = null;
+        let bestD = 999;
+        for(let i = 0; i < page.elements.length; i++){
+            const el = page.elements[i];
+            const dx = Math.max(0, Math.abs(this.gx - el.x) - el.w * 0.5);
+            const dy = Math.max(0, Math.abs(this.gy - el.y) - el.h * 0.5);
+            const d = Math.hypot(dx, dy);
+            if (d <= this.foveaR * 0.65 && d < bestD) {
+                bestD = d;
+                best = el;
+            }
+        }
+        return best;
+    }
+    observeFovea() {
+        const page = this.getCurrentPage();
+        const el = this.getFocusedElement();
+        let foveaWord = page.ambientWord;
+        let visibleCue = null;
+        let cueHash = 0;
+        if (el) {
+            foveaWord = el.waveWord;
+            if (el.kind === 'cue') {
+                this.cueSeenThisTrial = true;
+                visibleCue = this.hiddenCue;
+                cueHash = this.hiddenCue === 'RED' ? CUE_HASH_RED : CUE_HASH_BLUE;
+            } else if (el.kind === 'input' && this.userPrompt) {
+                foveaWord = this.userPromptWave;
+                visibleCue = 'CUSTOM';
+                cueHash = hashSpiderWord(this.userPromptWave).hash;
+            }
+        }
+        const hw = hashSpiderWord(foveaWord);
+        const elHash = el ? hashSpiderWord(el.id).hash : 0x13579bdf;
+        const gazeBin = Math.floor(this.gx * 4) << 2 | Math.floor(this.gy * 4);
+        const inHash = mixHash32(mixHash32((this.pageId + 1) * 97, elHash), gazeBin);
+        return {
+            pageId: this.pageId,
+            pageSlug: page.slug,
+            gx: this.gx,
+            gy: this.gy,
+            foveaR: this.foveaR,
+            focusedElement: el,
+            foveaWord,
+            inMask: hw.mask,
+            inHash,
+            visibleCue,
+            cueHash
+        };
+    }
+    applyAction(action, mode, memoryResponseWord) {
+        const stepSize = 0.24;
+        let dopamine = 0;
+        let cortisol = 0;
+        let outcome = SPIDER_ACTION_LABELS[action] ?? 'IDLE';
+        let trialResult = null;
+        let typedOutput = null;
+        let trapHit = false;
+        const navigateTo = (nextPage, nextGx = 0.5, nextGy = 0.5)=>{
+            this.history.push(this.pageId);
+            if (this.history.length > 16) this.history.shift();
+            this.pageId = nextPage;
+            this.gx = nextGx;
+            this.gy = nextGy;
+            const bit = 1 << nextPage;
+            if ((this.visitedPagesMask & bit) === 0) {
+                this.visitedPagesMask |= bit;
+                dopamine = Math.max(dopamine, 0.55);
+                outcome = `DISCOVERED ${this.pages[nextPage].slug}`;
+            }
+        };
+        if (action === SPIDER_ACT_UP) {
+            this.gy = Math.max(0.18, this.gy - stepSize);
+        } else if (action === SPIDER_ACT_DOWN) {
+            this.gy = Math.min(0.84, this.gy + stepSize);
+        } else if (action === SPIDER_ACT_LEFT) {
+            this.gx = Math.max(0.22, this.gx - stepSize);
+        } else if (action === SPIDER_ACT_RIGHT) {
+            this.gx = Math.min(0.78, this.gx + stepSize);
+        } else if (action === SPIDER_ACT_BACK) {
+            if (this.history.length > 0) {
+                const prev = this.history.pop();
+                const wasTrap = this.pageId === 5;
+                this.pageId = prev;
+                this.gx = 0.5;
+                this.gy = 0.5;
+                outcome = wasTrap ? 'ESCAPED TRAP' : `BACK -> ${this.pages[prev].slug}`;
+                if (wasTrap) dopamine = 0.45;
+            } else {
+                cortisol = 0.15;
+                outcome = 'NO HISTORY';
+            }
+        } else if (action === SPIDER_ACT_CLICK) {
+            const el = this.getFocusedElement();
+            if (!el) {
+                cortisol = 0.12;
+                outcome = 'CLICK MISS';
+            } else if (this.pageId === 2 && (el.id === 'gate_red' || el.id === 'gate_blue')) {
+                const choseRed = el.id === 'gate_red';
+                const correct = choseRed && this.hiddenCue === 'RED' || !choseRed && this.hiddenCue === 'BLUE';
+                if (correct) {
+                    navigateTo(6, 0.5, 0.52);
+                    dopamine = 0.95;
+                    trialResult = 1;
+                    outcome = `SOLVED ${this.hiddenCue} GATE!`;
+                } else {
+                    navigateTo(5, 0.5, 0.55);
+                    cortisol = 0.9;
+                    trialResult = 0;
+                    trapHit = true;
+                    outcome = `WRONG GATE (CUE=${this.hiddenCue}) -> TRAP!`;
+                }
+            } else if (el.kind === 'trap') {
+                navigateTo(5, 0.5, 0.55);
+                cortisol = 0.85;
+                trapHit = true;
+                outcome = 'HIT TRAP -> -z VETO!';
+            } else if (el.kind === 'vault') {
+                dopamine = 0.4;
+                outcome = 'NEXT TRIAL';
+                this.startTrial(mode);
+            } else if (el.kind === 'lore') {
+                const key = `${this.pageId}:${el.id}`;
+                if (!this.visitedElements.has(key)) {
+                    this.visitedElements.add(key);
+                    dopamine = 0.6;
+                    outcome = 'GLYPH INDEXED';
+                } else {
+                    outcome = 'GLYPH KNOWN';
+                }
+            } else if (el.kind === 'cue') {
+                const firstRead = !this.cueSeenThisTrial;
+                this.cueSeenThisTrial = true;
+                dopamine = firstRead ? 0.2 : 0;
+                outcome = `CUE ${this.hiddenCue} LATCHED`;
+            } else if (el.targetPage !== undefined) {
+                const enteringGate = el.targetPage === 2;
+                navigateTo(el.targetPage, 0.5, enteringGate ? 0.5 : 0.32);
+                if (enteringGate && this.cueSeenThisTrial) {
+                    dopamine = Math.max(dopamine, 0.35);
+                    outcome = 'ENTERED CHOICE GATE';
+                } else {
+                    outcome = `CLICK -> ${this.pages[el.targetPage].slug}`;
+                }
+            }
+        } else if (action === SPIDER_ACT_TYPE) {
+            const el = this.getFocusedElement();
+            if (this.pageId === 7 && el && el.kind === 'input') {
+                const targetWave = this.userPrompt ? this.userPromptWave : encodeTextToWaveWord(this.hiddenCue);
+                const wordOut = this.userPrompt ? this.userPromptWave : memoryResponseWord || targetWave;
+                typedOutput = `${this.userPrompt || this.hiddenCue} => ${wordOut}`;
+                dopamine = 0.85;
+                outcome = `TYPED "${wordOut}"`;
+            } else {
+                cortisol = 0.1;
+                outcome = 'NO INPUT BOX';
+            }
+        } else if (action === SPIDER_ACT_CHIRP) {
+            const el = this.getFocusedElement();
+            if (this.pageId === 4 && el && el.kind === 'sound') {
+                dopamine = 0.7;
+                outcome = 'CHIRP RESONATED!';
+            } else {
+                outcome = 'CHIRP SENT';
+            }
+        }
+        return {
+            dopamine,
+            cortisol,
+            outcome,
+            trialResult,
+            typedOutput,
+            trapHit
+        };
+    }
+}
+class OrgonSpiderAgent {
+    env;
+    net;
+    mode = 'cue';
+    stepCount = 0;
+    episodeCount = 0;
+    goalsSolved = 0;
+    trapsHit = 0;
+    trapsAvoided = 0;
+    lastAction = SPIDER_ACT_CLICK;
+    lastOutcome = 'READY';
+    typedLog = [];
+    learningCurve = [];
+    recentTrials = [];
+    epTrace = [];
+    epSteps = 0;
+    triedActionMask = new Map();
+    lastDopamine = 0;
+    lastCortisol = 0;
+    rng;
+    constructor(net, seed = 8192){
+        this.net = net;
+        this.env = new MiniWebSpiderEnv(seed);
+        this.rng = spiderCreateRng(seed ^ 0x5a5a5a5a);
+    }
+    setMode(mode) {
+        this.mode = mode;
+        this.epTrace = [];
+        this.epSteps = 0;
+        this.env.startTrial(mode);
+    }
+    setUserPrompt(text) {
+        const trimmed = text.trim().slice(0, 32);
+        this.env.userPrompt = trimmed;
+        this.env.userPromptWave = encodeTextToWaveWord(trimmed || 'ABC');
+        this.mode = 'prompt';
+        this.epTrace = [];
+        this.epSteps = 0;
+        this.env.startTrial('prompt');
+        const hw = hashSpiderWord(this.env.userPromptWave);
+        this.net.memory.pushContext(hw.hash, 0, hw.hash);
+        this.lastOutcome = `PROMPT: "${trimmed || 'ABC'}"`;
+    }
+    resetStats() {
+        this.stepCount = 0;
+        this.episodeCount = 0;
+        this.goalsSolved = 0;
+        this.trapsHit = 0;
+        this.trapsAvoided = 0;
+        this.recentTrials = [];
+        this.learningCurve.length = 0;
+        this.typedLog.length = 0;
+        this.epTrace = [];
+        this.epSteps = 0;
+        this.triedActionMask.clear();
+        this.env.visitedPagesMask = 0;
+        this.env.visitedElements.clear();
+        this.net.memory.reset();
+        this.env.startTrial(this.mode);
+    }
+    isActionSensible(action, obs) {
+        if (action === SPIDER_ACT_UP && obs.gy <= 0.20) return false;
+        if (action === SPIDER_ACT_DOWN && obs.gy >= 0.82) return false;
+        if (action === SPIDER_ACT_LEFT && obs.gx <= 0.24) return false;
+        if (action === SPIDER_ACT_RIGHT && obs.gx >= 0.76) return false;
+        if (action === SPIDER_ACT_CLICK && !obs.focusedElement) return false;
+        if (action === SPIDER_ACT_BACK && this.env.history.length === 0) return false;
+        if (action === SPIDER_ACT_TYPE && (!obs.focusedElement || obs.focusedElement.kind !== 'input')) return false;
+        if (action === SPIDER_ACT_CHIRP && (!obs.focusedElement || obs.focusedElement.kind !== 'sound')) return false;
+        return true;
+    }
+    step(spatialChunkError) {
+        this.stepCount++;
+        this.epSteps++;
+        const obs = this.env.observeFovea();
+        if (obs.cueHash !== 0) {
+            this.net.memory.pushContext(obs.inHash, 0, obs.cueHash);
+        }
+        this.net.step(obs.foveaWord, spatialChunkError, this.lastDopamine, this.lastCortisol);
+        const ctxLo = this.net.memory.ctxKeyLo;
+        const ctxHi = this.net.memory.ctxKeyHi;
+        const readouts = this.net.memory.queryActions(ctxLo, obs.inMask, obs.inHash, SPIDER_NUM_ACTIONS);
+        const validActions = [];
+        for(let a = 0; a < SPIDER_NUM_ACTIONS; a++){
+            if (this.isActionSensible(a, obs)) validActions.push(a);
+        }
+        if (validActions.length === 0) validActions.push(SPIDER_ACT_DOWN);
+        const nonVetoed = [];
+        for(let i = 0; i < validActions.length; i++){
+            const a = validActions[i];
+            if (readouts[a].vetoed) {
+                this.trapsAvoided++;
+            } else {
+                nonVetoed.push(a);
+            }
+        }
+        const pool = nonVetoed.length > 0 ? nonVetoed : validActions;
+        const stateKey = mixHash32(ctxLo, obs.inHash);
+        const triedBits = this.triedActionMask.get(stateKey) ?? 0;
+        let bestAct = pool[0];
+        let bestScore = -999;
+        let maxConf = 0;
+        for(let i = 0; i < pool.length; i++){
+            const a = pool[i];
+            const r = readouts[a];
+            if (r.confidence > maxConf) maxConf = r.confidence;
+            const motorIdx = a % Math.max(1, this.net.motorPortIds.length);
+            const motorId = this.net.motorPortIds[motorIdx] ?? 0;
+            const motorChargeBonus = this.net.termFireCharge[motorId] / MOTOR_FIRE_THRESHOLD * 0.0625;
+            const untriedCuriosity = (triedBits & 1 << a) === 0 ? 0.1875 : 0;
+            const forageDiversity = this.mode === 'forage' && a === SPIDER_ACT_CLICK && obs.focusedElement ? this.env.visitedElements.has(`${obs.pageId}:${obs.focusedElement.id}`) ? -0.05 : 0.25 : 0;
+            const promptSalience = this.mode === 'prompt' && a === SPIDER_ACT_TYPE && obs.focusedElement?.kind === 'input' ? 0.25 : 0;
+            const score = r.netScore + motorChargeBonus + untriedCuriosity + forageDiversity + promptSalience;
+            if (score > bestScore || score === bestScore && this.rng() < 0.5) {
+                bestScore = score;
+                bestAct = a;
+            }
+        }
+        const eps = maxConf >= 0.5 ? Math.min(0.125, 0.02 + this.net.chemicals.cortisol * 0.1) : Math.min(0.45, 0.125 + this.net.chemicals.cortisol * 0.25);
+        const chosenAction = this.rng() < eps ? pool[this.rng() * pool.length | 0] : bestAct;
+        this.triedActionMask.set(stateKey, triedBits | 1 << chosenAction);
+        this.lastAction = chosenAction;
+        this.epTrace.push({
+            ctxLo,
+            ctxHi,
+            inMask: obs.inMask,
+            inHash: obs.inHash,
+            action: chosenAction,
+            pageId: obs.pageId
+        });
+        if (this.epTrace.length > 8) this.epTrace.shift();
+        const memWord = readouts[chosenAction].responseWord || '';
+        const res = this.env.applyAction(chosenAction, this.mode, memWord);
+        this.lastDopamine = res.dopamine;
+        this.lastCortisol = res.cortisol;
+        this.lastOutcome = res.outcome;
+        if (res.trapHit) this.trapsHit++;
+        if (res.typedOutput) {
+            this.typedLog.unshift(res.typedOutput);
+            if (this.typedLog.length > 6) this.typedLog.pop();
+        }
+        const nextObs = this.env.observeFovea();
+        const responseWordToStore = res.typedOutput !== null ? this.env.userPrompt ? this.env.userPromptWave : encodeTextToWaveWord(this.env.hiddenCue) : nextObs.foveaWord;
+        if (res.dopamine > 0.15) {
+            const creditSpan = res.dopamine >= 0.3 ? Math.min(4, this.epTrace.length) : 1;
+            for(let k = 0; k < creditSpan; k++){
+                const st = this.epTrace[this.epTrace.length - 1 - k];
+                const decay = 1 / (1 + k * 0.5);
+                this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, res.dopamine * decay, 0, nextObs.inMask, responseWordToStore, this.stepCount);
+            }
+        }
+        if (res.cortisol > 0.2) {
+            const vetoSpan = res.trialResult === 0 ? Math.min(3, this.epTrace.length) : 1;
+            for(let k = 0; k < vetoSpan; k++){
+                const st = this.epTrace[this.epTrace.length - 1 - k];
+                if (res.trialResult === 0 && st.pageId !== 2) continue;
+                const decay = 1 / (1 + k * 0.5);
+                this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, 0, res.cortisol * decay, nextObs.inMask, '', this.stepCount);
+            }
+        }
+        if (res.trialResult !== null) {
+            this.episodeCount++;
+            if (res.trialResult === 1) this.goalsSolved++;
+            this.recentTrials.push(res.trialResult);
+            if (this.recentTrials.length > 24) this.recentTrials.shift();
+            const acc = this.getRollingAccuracy();
+            this.learningCurve.push(acc);
+            if (this.learningCurve.length > 64) this.learningCurve.shift();
+            if (this.mode === 'cue') {
+                this.epTrace = [];
+                this.epSteps = 0;
+                this.net.memory.clearCue();
+                this.env.startTrial('cue');
+            }
+        } else if (this.mode === 'cue' && this.epSteps >= 18) {
+            this.episodeCount++;
+            this.recentTrials.push(0);
+            if (this.recentTrials.length > 24) this.recentTrials.shift();
+            this.learningCurve.push(this.getRollingAccuracy());
+            if (this.learningCurve.length > 64) this.learningCurve.shift();
+            this.epTrace = [];
+            this.epSteps = 0;
+            this.net.memory.clearCue();
+            this.env.startTrial('cue');
+        } else if (this.mode === 'forage' && this.epSteps >= 28) {
+            this.epSteps = 0;
+            this.epTrace = [];
+        }
+        return this.getTelemetry();
+    }
+    trainEpisodes(episodes) {
+        const startEp = this.episodeCount;
+        const maxTicks = Math.max(16, episodes * 16);
+        let ticks = 0;
+        while(ticks < maxTicks && this.episodeCount - startEp < episodes){
+            this.step(null);
+            ticks++;
+        }
+        return this.getTelemetry();
+    }
+    getRollingAccuracy() {
+        if (this.recentTrials.length === 0) return 0.5;
+        let sum = 0;
+        for(let i = 0; i < this.recentTrials.length; i++)sum += this.recentTrials[i];
+        return sum / this.recentTrials.length;
+    }
+    getPagesDiscovered() {
+        let n = 0;
+        let m = this.env.visitedPagesMask;
+        while(m > 0){
+            n += m & 1;
+            m >>>= 1;
+        }
+        return n;
+    }
+    getTelemetry() {
+        const page = this.env.getCurrentPage();
+        const obs = this.env.observeFovea();
+        return {
+            mode: this.mode,
+            stepCount: this.stepCount,
+            episodeCount: this.episodeCount,
+            pageId: page.id,
+            pageSlug: page.slug,
+            pageTitle: page.title,
+            gx: this.env.gx,
+            gy: this.env.gy,
+            focusedLabel: obs.focusedElement ? obs.focusedElement.label : 'EMPTY',
+            foveaWord: obs.foveaWord,
+            activeCueLabel: this.mode === 'prompt' && this.env.userPrompt ? `PROMPT:${this.env.userPrompt}` : this.net.memory.ctxKeyLo === CUE_HASH_RED ? 'MEM:RED' : this.net.memory.ctxKeyLo === CUE_HASH_BLUE ? 'MEM:BLUE' : `CUE:${this.env.hiddenCue}`,
+            lastActionLabel: SPIDER_ACTION_LABELS[this.lastAction] ?? 'IDLE',
+            lastOutcome: this.lastOutcome,
+            rollingAccuracy: this.getRollingAccuracy(),
+            goalsSolved: this.goalsSolved,
+            trapsHit: this.trapsHit,
+            trapsAvoided: this.trapsAvoided,
+            pagesDiscovered: this.getPagesDiscovered(),
+            totalPages: this.env.pages.length,
+            typedLog: this.typedLog.slice(),
+            learningCurve: this.learningCurve.slice(),
+            userPrompt: this.env.userPrompt,
+            userPromptWave: this.env.userPromptWave
+        };
+    }
+}
+function renderSpiderViewport(canvas, agent) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(240, canvas.clientWidth || 380);
+    const h = Math.max(210, canvas.clientHeight || 270);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+    }
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+    const page = agent.env.getCurrentPage();
+    const obs = agent.env.observeFovea();
+    const chromeH = 26;
+    ctx.fillStyle = '#F7F7F7';
+    ctx.fillRect(0, 0, w, chromeH);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, chromeH);
+    ctx.lineTo(w, chromeH);
+    ctx.stroke();
+    const dotColors = [
+        '#FF0000',
+        '#00B800',
+        '#0000FF'
+    ];
+    for(let i = 0; i < 3; i++){
+        ctx.fillStyle = dotColors[i];
+        ctx.beginPath();
+        ctx.arc(12 + i * 11, chromeH / 2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 10px ui-monospace, Menlo, monospace';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`orgon://web${page.slug}  ·  ${page.title}`, 48, chromeH / 2);
+    const bodyY = chromeH + 4;
+    const bodyH = h - bodyY - 6;
+    ctx.strokeStyle = 'rgba(0,0,0,0.06)';
+    ctx.lineWidth = 1;
+    for(let i = 1; i < 4; i++){
+        const gxLine = w * i / 4;
+        const gyLine = bodyY + bodyH * i / 4;
+        ctx.beginPath();
+        ctx.moveTo(gxLine, bodyY);
+        ctx.lineTo(gxLine, bodyY + bodyH);
+        ctx.moveTo(0, gyLine);
+        ctx.lineTo(w, gyLine);
+        ctx.stroke();
+    }
+    for(let i = 0; i < page.elements.length; i++){
+        const el = page.elements[i];
+        const ex = (el.x - el.w * 0.5) * w;
+        const ey = bodyY + (el.y - el.h * 0.5) * bodyH;
+        const ew = el.w * w;
+        const eh = el.h * bodyH;
+        const focused = obs.focusedElement?.id === el.id;
+        ctx.fillStyle = focused ? '#FFFCEB' : '#FFFFFF';
+        ctx.strokeStyle = el.color;
+        ctx.lineWidth = focused ? 2.6 : 1.5;
+        ctx.beginPath();
+        ctx.roundRect(ex, ey, ew, eh, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = el.color;
+        ctx.font = 'bold 11px ui-monospace, Menlo, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const labelText = el.kind === 'input' && agent.env.userPrompt ? `> ${agent.env.userPrompt.slice(0, 14)}` : el.label;
+        ctx.fillText(labelText, ex + ew * 0.5, ey + eh * 0.5 - 5);
+        ctx.fillStyle = 'rgba(0,0,0,0.55)';
+        ctx.font = '9px ui-monospace, Menlo, monospace';
+        ctx.fillText(el.waveWord.slice(0, 12), ex + ew * 0.5, ey + eh * 0.5 + 8);
+    }
+    ctx.textAlign = 'left';
+    const fx = agent.env.gx * w;
+    const fy = bodyY + agent.env.gy * bodyH;
+    const fr = agent.env.foveaR * Math.min(w, bodyH);
+    ctx.save();
+    ctx.strokeStyle = agent.net.chemicals.cortisol > 0.45 ? '#FF0000' : '#000000';
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([
+        4,
+        3
+    ]);
+    ctx.beginPath();
+    ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.4;
+    for(let side = -1; side <= 1; side += 2){
+        for(let leg = 0; leg < 3; leg++){
+            const a = (side === 1 ? 0 : Math.PI) + (leg - 1) * 0.45 * side;
+            ctx.beginPath();
+            ctx.moveTo(fx + Math.cos(a) * 4, fy + Math.sin(a) * 4);
+            ctx.lineTo(fx + Math.cos(a) * 11, fy + Math.sin(a) * 11);
+            ctx.stroke();
+        }
+    }
+    ctx.fillStyle = agent.net.chemicals.dopamine > 0.35 ? '#00B800' : '#FF0000';
+    ctx.beginPath();
+    ctx.arc(fx, fy, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    const bcR = 20;
+    const bcX = w - bcR - 10;
+    const bcY = bodyY + bcR + 8;
+    const bc = wordGroupToOctalBarcode(obs.foveaWord);
+    ctx.save();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(bcX, bcY, bcR + 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    const totalBars = Math.max(4, bc.digits.length * 3);
+    for(let i = 0; i < totalBars; i++){
+        const d = bc.digits[i % Math.max(1, bc.digits.length)] ?? 0;
+        const bit = d >>> i % 3 & 1;
+        if (bit === 0 && i % 2 === 1) continue;
+        const ang = i / totalBars * Math.PI * 2 - Math.PI / 2;
+        const r0 = 5;
+        const r1 = bcR - 2;
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = bit ? 1.5 : 0.7;
+        ctx.beginPath();
+        ctx.moveTo(bcX + Math.cos(ang) * r0, bcY + Math.sin(ang) * r0);
+        ctx.lineTo(bcX + Math.cos(ang) * r1, bcY + Math.sin(ang) * r1);
+        ctx.stroke();
+    }
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.fillRect(6, h - 22, w - 12, 18);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(6, h - 22, w - 12, 18);
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 9.5px ui-monospace, Menlo, monospace';
+    ctx.fillText(`${SPIDER_ACTION_LABELS[agent.lastAction] ?? 'IDLE'} · ${agent.lastOutcome.slice(0, 32)}`, 11, h - 13);
+    ctx.restore();
 }
 // --- src/audio.ts ---
 const BASE8_RATIOS = [
@@ -5373,6 +6827,7 @@ const svgIco = (body)=>`<svg class="ui-ico" viewBox="0 0 16 16" fill="none" stro
 const ICO = {
     world: svgIco('<circle cx="8" cy="8" r="2.8"/><path d="M8 1.5v3.2M8 11.3v3.2M1.5 8h3.2M11.3 8h3.2M3.4 3.4l2.2 2.2M10.4 10.4l2.2 2.2M12.6 3.4l-2.2 2.2M5.6 10.4l-2.2 2.2"/>'),
     mind: svgIco('<circle cx="8" cy="8" r="2.5"/><path d="M8 1v2.8M8 12.2V15M1 8h2.8M12.2 8H15M3 3l2 2M11 11l2 2M13 3l-2 2M5 11l-2 2M5.3 1.6l1 2.2M10.7 14.4l-1-2.2M14.4 5.3l-2.2 1M1.6 10.7l2.2-1"/>'),
+    spider: svgIco('<circle cx="8" cy="8.2" r="2.5"/><path d="M5.6 6.4L2.2 3.5M5.3 8.2H1.5M5.8 10L2.5 13M10.4 6.4L13.8 3.5M10.7 8.2H14.5M10.2 10L13.5 13M8 5.6V3.2"/>'),
     speak: svgIco('<path d="M2 8h2l1.8-4.5L8 13l2.2-7.5L12 8h2"/>'),
     error: svgIco('<circle cx="8" cy="8" r="6"/><path d="M8 3v10M3 8h10"/>'),
     lab: svgIco('<rect x="3.5" y="7" width="9" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'),
@@ -5437,6 +6892,7 @@ function mountWaveCpuV2(root) {
         <nav class="page-nav" aria-label="Primary pages">
           <button type="button" class="nav-pill active-world" data-page="world" title="Living Canopy">${ICO.world}</button>
           <button type="button" class="nav-pill" data-page="mind" title="Internal World &amp; Moiré Barcodes">${ICO.mind}</button>
+          <button type="button" class="nav-pill" data-page="spider" title="Web Spider AI &amp; Zero-Weight ML">${ICO.spider}</button>
           <button type="button" class="nav-pill" data-page="speak" title="Audio &amp; Mic Filter">${ICO.speak}</button>
           <button type="button" class="nav-pill" data-page="error" title="Error &amp; Depth Telemetry">${ICO.error}</button>
           <button type="button" class="nav-pill" data-page="lab" title="Microscope &amp; Phone PWA">${ICO.lab}</button>
@@ -5587,7 +7043,101 @@ function mountWaveCpuV2(root) {
           </div>
         </div>
       </section>
-      <!-- PAGE 3: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
+      <!-- PAGE 3: SPIDER (Closed-Loop Foveal Web Crawler, Zero-Weight Learning Curve & D/A/C Chemical Gradients) -->
+      <section id="page-spider" class="page-view" aria-label="Web Spider AI">
+        <div class="two-col-page">
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true">
+                <span class="rgb-dot r"></span>
+                <span class="rgb-dot g"></span>
+                <span class="rgb-dot b"></span>
+              </span>
+              <span class="title-pill"><span class="title-code">06A</span>WEB SPIDER</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <span id="spiderCueBadge" class="badge-tag badge-k">CUE:RED</span>
+            </div>
+            <div class="org-body control-group">
+              <div class="world-toolbar">
+                <div class="btn-row" role="group" aria-label="Spider mode">
+                  <button type="button" class="retro-btn spider-mode-btn is-black" data-mode="cue" title="Non-Markovian Hidden Cue Task">CUE</button>
+                  <button type="button" class="retro-btn spider-mode-btn" data-mode="forage" title="Curiosity Multi-Page Web Foraging">FORAGE</button>
+                  <button type="button" class="retro-btn spider-mode-btn" data-mode="prompt" title="Interactive Prompt &amp; Type">PROMPT</button>
+                </div>
+                <div class="btn-row">
+                  <button id="spiderTrainBtn" type="button" class="retro-btn is-green" title="Train +100 Episodes (Zero Weights)">${ICO.bolt} +100 EP</button>
+                  <button id="spiderResetBtn" type="button" class="retro-btn icon-only is-red" title="Reset Spider &amp; Episodic Memory">${ICO.rebirth}</button>
+                </div>
+              </div>
+              <div class="spider-canvas-wrap">
+                <canvas id="spiderCanvas" width="440" height="330" aria-label="Live foveal web spider viewport"></canvas>
+              </div>
+              <div class="field-row">
+                <input id="spiderPromptInput" class="retro-input" type="text" placeholder="Command spider: RED, BLUE, ABC..." spellcheck="false" autocomplete="off" aria-label="Spider prompt command" />
+                <button id="spiderPromptSendBtn" type="button" class="retro-btn is-blue" title="Send Prompt to Spider">SEND</button>
+              </div>
+            </div>
+          </div>
+          <div class="org-window">
+            <div class="org-titlebar">
+              <span class="rgb-triad" aria-hidden="true">
+                <span class="rgb-dot g"></span>
+                <span class="rgb-dot r"></span>
+                <span class="rgb-dot b"></span>
+              </span>
+              <span class="title-pill"><span class="title-code">06B</span>ML &amp; CHEMICALS</span>
+              <span class="title-stripes" aria-hidden="true"></span>
+              <span id="spiderAccBadge" class="badge-tag badge-g">ACC 50%</span>
+            </div>
+            <div class="org-body control-group">
+              <div class="chem-grid" aria-label="Dimensionless wave-shape neuromodulators">
+                <div class="chem-card" title="Dopamine: Learning progress (Δρ_s > 0) + reward -> boosts myelination &amp; engram lock">
+                  <div class="chem-head"><span style="color:#00B800;">DOPA</span><span id="chemDopaVal">0%</span></div>
+                  <div class="chem-track"><span id="chemDopaFill" class="chem-fill" style="background:#00B800;"></span></div>
+                </div>
+                <div class="chem-card" title="Adrenaline: Acute surprise spike / polarity flip -> drops motor fire threshold 64->32">
+                  <div class="chem-head"><span style="color:#FF0000;">ADREN</span><span id="chemAdrenVal">0%</span></div>
+                  <div class="chem-track"><span id="chemAdrenFill" class="chem-fill" style="background:#FF0000;"></span></div>
+                </div>
+                <div class="chem-card" title="Cortisol: Chronic unresolved error / trap -> widens novelty exploration floor">
+                  <div class="chem-head"><span style="color:#0000FF;">CORT</span><span id="chemCortVal">0%</span></div>
+                  <div class="chem-track"><span id="chemCortFill" class="chem-fill" style="background:#0000FF;"></span></div>
+                </div>
+                <div class="chem-card" title="Calm: Homeostatic resonance stability">
+                  <div class="chem-head"><span>CALM</span><span id="chemCalmVal">100%</span></div>
+                  <div class="chem-track"><span id="chemCalmFill" class="chem-fill" style="background:#000000;"></span></div>
+                </div>
+              </div>
+              <div class="curve-wrap">
+                <canvas id="spiderCurveCanvas" width="360" height="92" aria-label="Zero-weight learning curve accuracy"></canvas>
+              </div>
+              <div class="stat-grid">
+                <div class="stat-box">
+                  <div class="stat-label">EP / SOLVED</div>
+                  <div id="spiderEpStat" class="stat-val">0 / 0</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">ENGRAMS (VETO)</div>
+                  <div id="spiderEngramStat" class="stat-val">0 (0)</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">PAGES / VETOED</div>
+                  <div id="spiderPagesStat" class="stat-val">1/8 · 0</div>
+                </div>
+                <div class="stat-box">
+                  <div class="stat-label">L0 &rarr; &plusmn;64 NET</div>
+                  <div id="spiderCascadeStat" class="stat-val">--</div>
+                </div>
+              </div>
+              <div class="mono-box">
+                <div class="trace-row"><span>FOVEA</span><strong id="spiderFoveaWord">ABCDEF</strong></div>
+                <div class="trace-row"><span>TYPED</span><strong id="spiderTypedLog">--</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <!-- PAGE 4: SPEAK (Wave Console, Sound -> Word Pipeline & Rosetta Stone) -->
       <section id="page-speak" class="page-view" aria-label="Speak and Sound">
         <div class="two-col-page">
           <div class="org-window">
@@ -5777,6 +7327,11 @@ function mountWaveCpuV2(root) {
                   <div id="statFrozen" class="stat-val">--</div>
                 </div>
               </div>
+              <div class="cascade-strip" id="errorCascadeStrip">
+                <span>CASCADE: <b id="errCascadeVal">--</b></span>
+                <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
+                <span>MEM: <b id="errEngrams">0</b></span>
+              </div>
             </div>
           </div>
           <div class="org-window">
@@ -5875,10 +7430,11 @@ function mountWaveCpuV2(root) {
           </div>
         </div>
       </section>
-      <!-- Mobile-First 5-Tab Icon Bottom Dock -->
+      <!-- Mobile-First 6-Tab Icon Bottom Dock -->
       <nav class="mobile-dock" aria-label="Mobile page navigation">
         <button type="button" class="nav-pill active-world" data-page="world" title="Canopy" aria-label="Canopy">${ICO.world}</button>
         <button type="button" class="nav-pill" data-page="mind" title="Internal World" aria-label="Internal World">${ICO.mind}</button>
+        <button type="button" class="nav-pill" data-page="spider" title="Web Spider AI" aria-label="Web Spider AI">${ICO.spider}</button>
         <button type="button" class="nav-pill" data-page="speak" title="Audio" aria-label="Audio">${ICO.speak}</button>
         <button type="button" class="nav-pill" data-page="error" title="Telemetry" aria-label="Telemetry">${ICO.error}</button>
         <button type="button" class="nav-pill" data-page="lab" title="Lab" aria-label="Lab">${ICO.lab}</button>
@@ -5897,6 +7453,8 @@ function mountWaveCpuV2(root) {
         growthPerTick: 7,
         seed: 2026
     });
+    let spider = new OrgonSpiderAgent(net, 8192);
+    let lastSpiderTel = spider.getTelemetry();
     const renderer = new WaveHybridRenderer(256, 256);
     const audio = new Layer0AudioSynth();
     const pipeline = new SoundToWordPipeline();
@@ -5945,6 +7503,8 @@ function mountWaveCpuV2(root) {
     const canvasStage = root.querySelector('#canvasStage');
     const internalWorldCanvas = root.querySelector('#internalWorldCanvas');
     const moireGalleryCanvas = root.querySelector('#moireGalleryCanvas');
+    const spiderCanvas = root.querySelector('#spiderCanvas');
+    const spiderCurveCanvas = root.querySelector('#spiderCurveCanvas');
     const miniWorld = root.querySelector('#miniWorld');
     const miniMotor = root.querySelector('#miniMotor');
     const miniInhibit = root.querySelector('#miniInhibit');
@@ -5980,12 +7540,36 @@ function mountWaveCpuV2(root) {
             growthPerTick: parseInt(root.querySelector('#growthSlider').value, 10),
             seed: Math.floor(Math.random() * 999_999)
         });
+        const prevMode = spider.mode;
+        spider = new OrgonSpiderAgent(net, Math.floor(Math.random() * 999_999));
+        spider.setMode(prevMode);
+        lastSpiderTel = spider.getTelemetry();
         rosetta.reset();
         renderOpts.selectedBranchId = null;
         renderOpts.selectedTerminalId = null;
         stepSimulation(false);
     }
     function stepSimulation(triggerAudio = true) {
+        if (activePage === 'spider') {
+            phaseDrift = phaseDrift + 2 & 255;
+            lastSpiderTel = spider.step(board.chunkError);
+            worldString = lastSpiderTel.foveaWord;
+            worldStringInput.value = worldString;
+            renderOpts.inputLevel = 0;
+            board.synthesizePlane(board.world, worldString, geomMode, aluOp, phaseDrift);
+            lastStats = net.getStats();
+            internalSnap = net.getInternalWorldSnapshot();
+            board.synthesizePlane(board.motor, lastStats.motorWord, geomMode, aluOp, phaseDrift);
+            lastMetrics = board.computeError();
+            rosetta.record(worldString, lastStats.motorWord, net.getWinningMotorBranch());
+            if (triggerAudio && audio.enabled && (lastStats.motorFiredMask !== 0 || net.tick <= 2)) {
+                const scanline = audio.mode === 'pdm' ? board.extractScanlinePDM(board.motor, board.height >> 1) : undefined;
+                audio.trigger(lastStats.motorWord, scanline, false);
+            }
+            drawActivePage();
+            updateUI();
+            return;
+        }
         if (pipeline.mode !== 'manual') {
             const sampled = pipeline.sample(performance.now() / 1000);
             if (sampled) {
@@ -6018,6 +7602,72 @@ function mountWaveCpuV2(root) {
         drawActivePage();
         updateUI();
     }
+    function drawSpiderLearningCurve() {
+        const ctx = spiderCurveCanvas.getContext('2d');
+        if (!ctx) return;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const w = Math.max(220, spiderCurveCanvas.clientWidth || 360);
+        const h = 92;
+        if (spiderCurveCanvas.width !== Math.round(w * dpr) || spiderCurveCanvas.height !== Math.round(h * dpr)) {
+            spiderCurveCanvas.width = Math.round(w * dpr);
+            spiderCurveCanvas.height = Math.round(h * dpr);
+        }
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        const padL = 28;
+        const padR = 8;
+        const padT = 10;
+        const padB = 16;
+        const pw = w - padL - padR;
+        const ph = h - padT - padB;
+        const y50 = padT + ph * 0.5;
+        ctx.strokeStyle = 'rgba(255,0,0,0.45)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([
+            4,
+            3
+        ]);
+        ctx.beginPath();
+        ctx.moveTo(padL, y50);
+        ctx.lineTo(w - padR, y50);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#000000';
+        ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+        ctx.fillText('100%', 2, padT + 4);
+        ctx.fillStyle = '#FF0000';
+        ctx.fillText('50%', 5, y50 + 3);
+        ctx.fillStyle = '#000000';
+        ctx.fillText('0%', 10, padT + ph + 3);
+        const pts = lastSpiderTel.learningCurve;
+        if (pts.length >= 2) {
+            ctx.strokeStyle = '#00B800';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            for(let i = 0; i < pts.length; i++){
+                const x = padL + i / (pts.length - 1) * pw;
+                const y = padT + (1 - pts[i]) * ph;
+                if (i === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+            const lastVal = pts[pts.length - 1];
+            ctx.fillStyle = lastVal >= 0.8 ? '#00B800' : '#0000FF';
+            ctx.beginPath();
+            ctx.arc(padL + pw, padT + (1 - lastVal) * ph, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+        } else {
+            ctx.fillStyle = 'rgba(0,0,0,0.5)';
+            ctx.font = '9.5px ui-monospace, Menlo, monospace';
+            ctx.fillText('Tap +100 EP or watch live zero-weight curve...', padL + 8, y50 - 6);
+        }
+        ctx.fillStyle = '#000000';
+        ctx.font = 'bold 8.5px ui-monospace, Menlo, monospace';
+        ctx.fillText(`ZERO-WEIGHT LEARNING CURVE (EP ${lastSpiderTel.episodeCount})`, padL, h - 4);
+        ctx.restore();
+    }
     function drawMindPage(nowSec = performance.now() / 1000) {
         renderer.renderInternalWorldCanvas(internalWorldCanvas, board, internalSnap, internalViewMode, renderOpts.barcodeStyle ?? 'blocks', nowSec);
         galleryHits = renderer.renderMoireBarcodeGallery(moireGalleryCanvas, internalSnap, galleryBarcodeStyle, nowSec, selectedGalleryTermId);
@@ -6034,6 +7684,9 @@ function mountWaveCpuV2(root) {
                 internalMetrics = board.synthesizeInternalWorld(internalSnap.layers, internalFusionMode, phaseDrift);
             }
             drawMindPage();
+        } else if (activePage === 'spider') {
+            renderSpiderViewport(spiderCanvas, spider);
+            drawSpiderLearningCurve();
         } else if (activePage === 'error') {
             renderer.renderMiniBoard(miniWorld, board, 'world');
             renderer.renderMiniBoard(miniMotor, board, 'motor');
@@ -6256,6 +7909,34 @@ function mountWaveCpuV2(root) {
           `).join('');
             }
         }
+        if (activePage === 'spider') {
+            const chem = lastStats.chemicals;
+            const dopaPct = Math.round(chem.dopamine * 100);
+            const adrenPct = Math.round(chem.adrenaline * 100);
+            const cortPct = Math.round(chem.cortisol * 100);
+            const calmPct = Math.round(chem.calm * 100);
+            root.querySelector('#chemDopaVal').textContent = `${dopaPct}%`;
+            root.querySelector('#chemDopaFill').style.width = `${Math.max(2, dopaPct)}%`;
+            root.querySelector('#chemAdrenVal').textContent = `${adrenPct}%`;
+            root.querySelector('#chemAdrenFill').style.width = `${Math.max(2, adrenPct)}%`;
+            root.querySelector('#chemCortVal').textContent = `${cortPct}%`;
+            root.querySelector('#chemCortFill').style.width = `${Math.max(2, cortPct)}%`;
+            root.querySelector('#chemCalmVal').textContent = `${calmPct}%`;
+            root.querySelector('#chemCalmFill').style.width = `${Math.max(2, calmPct)}%`;
+            const accPct = Math.round(lastSpiderTel.rollingAccuracy * 100);
+            const accBadge = root.querySelector('#spiderAccBadge');
+            accBadge.textContent = `ACC ${accPct}%`;
+            accBadge.className = accPct >= 80 ? 'badge-tag badge-g' : accPct >= 55 ? 'badge-tag badge-b' : 'badge-tag badge-r';
+            root.querySelector('#spiderCueBadge').textContent = lastSpiderTel.activeCueLabel;
+            root.querySelector('#spiderEpStat').textContent = `${lastSpiderTel.episodeCount} / ${lastSpiderTel.goalsSolved}`;
+            root.querySelector('#spiderEngramStat').textContent = `${lastStats.memory.engramCount} (${lastStats.memory.vetoEngrams})`;
+            root.querySelector('#spiderPagesStat').textContent = `${lastSpiderTel.pagesDiscovered}/${lastSpiderTel.totalPages} · ${lastSpiderTel.trapsAvoided}`;
+            const l0Pct = Math.round(lastStats.layer0Surprise * 100);
+            const netPct = Math.round(lastStats.cascadeSurprise * 100);
+            root.querySelector('#spiderCascadeStat').textContent = `${l0Pct}% → ${netPct}%`;
+            root.querySelector('#spiderFoveaWord').textContent = `${lastSpiderTel.pageSlug} · ${lastSpiderTel.foveaWord}`;
+            root.querySelector('#spiderTypedLog').textContent = lastSpiderTel.typedLog.length > 0 ? lastSpiderTel.typedLog[0] : 'Listening...';
+        }
         if (activePage === 'speak') {
             renderLiveOscilloscope(performance.now() / 1000);
             updateSpectrumChart();
@@ -6301,6 +7982,14 @@ function mountWaveCpuV2(root) {
             root.querySelector('#statCounts').textContent = `${fmtNum(lastStats.terminalCount)} / ${fmtNum(lastStats.branchCount)}`;
             root.querySelector('#statHubs').textContent = `${fmtNum(lastStats.convergentHubs)} (${fmtNum(lastStats.snappedCount)})`;
             root.querySelector('#statFrozen').textContent = `${fmtNum(lastStats.permanentBranches)} perm · ${fmtNum(lastStats.frozenBranches)} frz`;
+            const errCascadeEl = root.querySelector('#errCascadeVal');
+            if (errCascadeEl) {
+                errCascadeEl.textContent = `L0 ${Math.round(lastStats.layer0Surprise * 100)}% → ±64 ${Math.round(lastStats.cascadeSurprise * 100)}%`;
+                root.querySelector('#errDopa').textContent = `${Math.round(lastStats.chemicals.dopamine * 100)}%`;
+                root.querySelector('#errAdren').textContent = `${Math.round(lastStats.chemicals.adrenaline * 100)}%`;
+                root.querySelector('#errCort').textContent = `${Math.round(lastStats.chemicals.cortisol * 100)}%`;
+                root.querySelector('#errEngrams').textContent = `${lastStats.memory.engramCount}`;
+            }
             const chart = root.querySelector('#depthChart');
             const octaveBins = [];
             for(let b = -8; b <= 8; b++){
@@ -6600,6 +8289,59 @@ function mountWaveCpuV2(root) {
         }
         drawMindPage();
         updateUI();
+    });
+    const setActiveSpiderModePill = (mode)=>{
+        root.querySelectorAll('.spider-mode-btn').forEach((b)=>{
+            b.classList.toggle('is-black', b.getAttribute('data-mode') === mode);
+        });
+    };
+    root.querySelectorAll('.spider-mode-btn').forEach((btn)=>{
+        btn.addEventListener('click', ()=>{
+            const m = btn.getAttribute('data-mode') ?? 'cue';
+            spider.setMode(m);
+            setActiveSpiderModePill(m);
+            lastSpiderTel = spider.getTelemetry();
+            drawActivePage();
+            updateUI();
+        });
+    });
+    root.querySelector('#spiderTrainBtn').addEventListener('click', ()=>{
+        lastSpiderTel = spider.trainEpisodes(100);
+        worldString = lastSpiderTel.foveaWord;
+        worldStringInput.value = worldString;
+        lastStats = net.getStats();
+        internalSnap = net.getInternalWorldSnapshot();
+        drawActivePage();
+        updateUI();
+    });
+    root.querySelector('#spiderResetBtn').addEventListener('click', ()=>{
+        spider.resetStats();
+        lastSpiderTel = spider.getTelemetry();
+        lastStats = net.getStats();
+        drawActivePage();
+        updateUI();
+    });
+    const spiderPromptInput = root.querySelector('#spiderPromptInput');
+    const submitSpiderPrompt = ()=>{
+        const val = spiderPromptInput.value.trim();
+        if (!val) return;
+        spider.setUserPrompt(val);
+        setActiveSpiderModePill('prompt');
+        for(let i = 0; i < 6; i++){
+            lastSpiderTel = spider.step(board.chunkError);
+        }
+        worldString = lastSpiderTel.foveaWord;
+        worldStringInput.value = worldString;
+        lastStats = net.getStats();
+        drawActivePage();
+        updateUI();
+    };
+    root.querySelector('#spiderPromptSendBtn').addEventListener('click', submitSpiderPrompt);
+    spiderPromptInput.addEventListener('keydown', (ev)=>{
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            submitSpiderPrompt();
+        }
     });
     const depthCutoffSlider = root.querySelector('#depthCutoffSlider');
     depthCutoffSlider.addEventListener('input', ()=>{

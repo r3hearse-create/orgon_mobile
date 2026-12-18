@@ -762,3 +762,196 @@ test('Expanded 64-symbol word arenas, 64-digit circular barcodes, high-budget pi
   const letterCount = hiRes.words.join('').length;
   assert.ok(letterCount >= 28, `Expected high-resolution wave container >= 28 letters at budget 48 (got ${letterCount}: ${hiRes.wordString})`);
 });
+
+test('Zero-Weight ML Pillar 1: Exact 64-symbol positional INHIBIT & monotonic Chiral Coordinate Descent', async () => {
+  const {
+    MAX_PACKED_SYMS,
+    chiralCoordinateDescent,
+    computeExactSequenceSurprise,
+    evaluateWordBuf,
+    packWordGroupToBuf,
+    synthesizeDirectedOperatorFromBuf,
+  } = await import('../src/grammar.ts');
+
+  const bufA = new Uint8Array(MAX_PACKED_SYMS);
+  const bufB = new Uint8Array(MAX_PACKED_SYMS);
+  const bufC = new Uint8Array(MAX_PACKED_SYMS);
+  const lenABC = packWordGroupToBuf('ABC', bufA, 0, MAX_PACKED_SYMS);
+  const lenACB = packWordGroupToBuf('ACB', bufB, 0, MAX_PACKED_SYMS);
+  const lenCBA = packWordGroupToBuf('CBA', bufC, 0, MAX_PACKED_SYMS);
+
+  // Exact positional INHIBIT cleanly distinguishes identical-letter permutations ('ABC' vs 'ACB' vs 'CBA')!
+  assert.equal(computeExactSequenceSurprise(bufA, 0, lenABC, bufA, 0, lenABC).ratio, 0);
+  const sACB = computeExactSequenceSurprise(bufA, 0, lenABC, bufB, 0, lenACB);
+  const sCBA = computeExactSequenceSurprise(bufA, 0, lenABC, bufC, 0, lenCBA);
+  assert.ok(sACB.ratio > 0, `Expected ABC vs ACB exact surprise > 0, got ${sACB.ratio}`);
+  assert.ok(sCBA.ratio > 0, `Expected ABC vs CBA exact surprise > 0, got ${sCBA.ratio}`);
+
+  // Chiral Coordinate Descent strictly lowers loss when morphing seed 'A' -> target 'ABCD'
+  const seedBuf = new Uint8Array(MAX_PACKED_SYMS);
+  const tgtBuf = new Uint8Array(MAX_PACKED_SYMS);
+  const outBuf = new Uint8Array(MAX_PACKED_SYMS);
+  const seedLen = packWordGroupToBuf('A', seedBuf, 0, MAX_PACKED_SYMS);
+  const tgtLen = packWordGroupToBuf('ABCD', tgtBuf, 0, MAX_PACKED_SYMS);
+  const tgtMeta = { len: 1, mask: 0, slope: 0, halted: false };
+  evaluateWordBuf(tgtBuf, 0, tgtLen, 0, 0, 0, 16, outBuf, 0, tgtMeta);
+
+  // Start with a 2-op genome [APP(R), APP(R)] -> 'ABC', target is 'ABCD'
+  const initG = packGenome([
+    { op: OP_APP, dir: DIR_R },
+    { op: OP_APP, dir: DIR_R },
+  ]);
+  const curMeta = { len: 1, mask: 0, slope: 0, halted: false };
+  evaluateWordBuf(seedBuf, 0, seedLen, initG.lo, initG.hi, initG.len, 16, outBuf, 0, curMeta);
+  const lossBefore =
+    (computeRelativeSurprise(curMeta.mask, tgtMeta.mask).ratio +
+      computeExactSequenceSurprise(outBuf, 0, curMeta.len, tgtBuf, 0, tgtLen).ratio) *
+    0.5;
+
+  const edit = synthesizeDirectedOperatorFromBuf(
+    outBuf,
+    0,
+    curMeta.len,
+    tgtBuf,
+    0,
+    tgtLen,
+    inhibit32(curMeta.mask, tgtMeta.mask),
+    inhibit32(tgtMeta.mask, curMeta.mask),
+  );
+  const nextG = chiralCoordinateDescent(
+    seedBuf,
+    0,
+    seedLen,
+    initG.lo,
+    initG.hi,
+    initG.len,
+    tgtBuf,
+    0,
+    tgtLen,
+    tgtMeta.mask,
+    16,
+    edit,
+  );
+  const afterMeta = { len: 1, mask: 0, slope: 0, halted: false };
+  evaluateWordBuf(seedBuf, 0, seedLen, nextG.lo, nextG.hi, nextG.len, 16, outBuf, 0, afterMeta);
+  const lossAfter =
+    (computeRelativeSurprise(afterMeta.mask, tgtMeta.mask).ratio +
+      computeExactSequenceSurprise(outBuf, 0, afterMeta.len, tgtBuf, 0, tgtLen).ratio) *
+    0.5;
+
+  assert.ok(lossAfter < lossBefore, `Expected Chiral Coordinate Descent to strictly reduce loss (${lossBefore} -> ${lossAfter})`);
+  assert.equal(lossAfter, 0, `Expected exact zero loss after single directed APP(R) descent step (got ${lossAfter})`);
+});
+
+test('Zero-Weight ML Pillars 3 & 4: True ±64 Subtractive Residual Cascade & Wave-Shape D/A/C Neuromodulators', () => {
+  const net = new WaveSoANetwork({
+    maxNodes: 16384,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 3000,
+    growthPerTick: 10,
+    seed: 7777,
+  });
+
+  // Warm up on steady ascending wave so bidirectional ±z branches populate
+  let stats = net.getStats();
+  for (let i = 0; i < 30; i++) {
+    stats = net.step('ABCDEF');
+    // Mathematical guarantee: bitwise residual boosting never worsens Layer-0 mask error!
+    assert.ok(
+      stats.cascadeSurprise <= stats.layer0Surprise + 1e-9,
+      `Expected cascadeSurprise (${stats.cascadeSurprise}) <= layer0Surprise (${stats.layer0Surprise})`,
+    );
+    assert.ok(stats.chemicals.dopamine >= 0 && stats.chemicals.dopamine <= 1);
+    assert.ok(stats.chemicals.adrenaline >= 0 && stats.chemicals.adrenaline <= 1);
+    assert.ok(stats.chemicals.cortisol >= 0 && stats.chemicals.cortisol <= 1);
+    assert.ok(stats.chemicals.calm >= 0 && stats.chemicals.calm <= 1);
+  }
+
+  // Trigger an abrupt polarity flip (ABCDEF -> FEDCBA): Adrenaline must spike!
+  const adrenBefore = stats.chemicals.adrenaline;
+  const flipStats = net.step('FEDCBA');
+  assert.ok(
+    flipStats.chemicals.adrenaline > adrenBefore,
+    `Expected Adrenaline to spike on polarity flip (${adrenBefore} -> ${flipStats.chemicals.adrenaline})`,
+  );
+
+  // External reward boosts Dopamine; external trap penalty boosts Cortisol
+  const dopaBefore = flipStats.chemicals.dopamine;
+  const rewardStats = net.step('FEDCBA', null, 0.9, 0);
+  assert.ok(
+    rewardStats.chemicals.dopamine > dopaBefore,
+    `Expected Dopamine boost on reward (${dopaBefore} -> ${rewardStats.chemicals.dopamine})`,
+  );
+  const cortBefore = rewardStats.chemicals.cortisol;
+  const trapStats = net.step('FEDCBA', null, 0, 0.9);
+  assert.ok(
+    trapStats.chemicals.cortisol > cortBefore,
+    `Expected Cortisol rise on trap penalty (${cortBefore} -> ${trapStats.chemicals.cortisol})`,
+  );
+});
+
+test('Zero-Weight ML Pillar 2 & 5: Non-Markovian Hidden-Cue Spider climbs past 50% stateless ceiling to >=85% with ZERO weights', async () => {
+  const { OrgonSpiderAgent } = await import('../src/spider.ts');
+
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1200,
+    growthPerTick: 2,
+    seed: 2026,
+  });
+  const spider = new OrgonSpiderAgent(net, 9001);
+  spider.setMode('cue');
+
+  // Train for 160 episodes on non-Markovian RED/BLUE hidden-cue gate (stateless ceiling = 50%)
+  const tel = spider.trainEpisodes(160);
+  const mem = net.memory.getStats();
+
+  assert.ok(tel.episodeCount >= 80, `Expected >= 80 completed episodes (got ${tel.episodeCount})`);
+  assert.ok(
+    tel.rollingAccuracy >= 0.85,
+    `Expected zero-weight ORGON spider rolling accuracy >= 85% on non-Markovian hidden cue (got ${(tel.rollingAccuracy * 100).toFixed(1)}%)`,
+  );
+  assert.ok(mem.engramCount >= 6, `Expected crystallized episodic engrams >= 6 (got ${mem.engramCount})`);
+  assert.ok(mem.permanentEngrams >= 2, `Expected permanent myelinated engrams >= 2 (got ${mem.permanentEngrams})`);
+  assert.ok(tel.trapsAvoided >= 1, `Expected -z INHIBIT veto to actively block bad gate moves (got ${tel.trapsAvoided})`);
+});
+
+test('Zero-Weight ML Pillar 5: Multi-Page Curiosity Foraging & Grounded User Prompt Typing on TYPE_TERMINAL', async () => {
+  const { OrgonSpiderAgent } = await import('../src/spider.ts');
+
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 1200,
+    growthPerTick: 2,
+    seed: 3030,
+  });
+  const spider = new OrgonSpiderAgent(net, 4242);
+
+  // 1. Open curiosity foraging across the 8-page Mini-Web
+  spider.setMode('forage');
+  for (let i = 0; i < 320; i++) {
+    spider.step(null);
+  }
+  const forageTel = spider.getTelemetry();
+  assert.ok(
+    forageTel.pagesDiscovered >= 5,
+    `Expected curiosity-driven spider to discover >= 5 of 8 web pages (got ${forageTel.pagesDiscovered})`,
+  );
+
+  // 2. Interactive user prompt command -> spider focuses TYPE_TERMINAL and types grounded Base-8 response!
+  spider.setUserPrompt('WAVE');
+  for (let i = 0; i < 24; i++) {
+    spider.step(null);
+    if (spider.typedLog[0]?.startsWith('WAVE => A')) break;
+  }
+  assert.ok(
+    spider.typedLog.length >= 1 && spider.typedLog[0].startsWith('WAVE => A'),
+    `Expected spider to type grounded A-anchored wave response for prompt WAVE (got ${JSON.stringify(spider.typedLog)})`,
+  );
+});
+

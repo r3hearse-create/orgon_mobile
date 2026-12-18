@@ -126,6 +126,7 @@ body {
 
 .nav-pill.active-world { background: var(--ink); color: var(--bg); }
 .nav-pill.active-mind { background: var(--ink); color: var(--bg); }
+.nav-pill.active-spider { background: var(--ink); color: var(--bg); }
 .nav-pill.active-speak { background: var(--green); color: var(--bg); }
 .nav-pill.active-error { background: var(--red); color: var(--bg); }
 .nav-pill.active-lab { background: var(--blue); color: var(--bg); }
@@ -923,6 +924,91 @@ body {
   text-overflow: ellipsis;
 }
 
+/* Closed-Loop Web Spider Viewport, D/A/C Chemical Gauges & Learning Curve */
+.spider-canvas-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border: 2px solid var(--ink);
+  border-radius: var(--radius-inner);
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.spider-canvas-wrap canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.chem-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chem-card {
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  padding: 6px 8px;
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.chem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+
+.chem-track {
+  height: 7px;
+  width: 100%;
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.chem-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  transition: width 0.1s linear;
+}
+
+.curve-wrap {
+  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-inner);
+  background: var(--bg);
+  padding: 6px;
+}
+
+.curve-wrap canvas {
+  width: 100%;
+  height: 92px;
+  display: block;
+}
+
+.cascade-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--bg);
+}
+
 /* Mobile-First Thumb Bottom Dock */
 .mobile-dock {
   display: none;
@@ -955,16 +1041,16 @@ body {
     bottom: 10px;
     z-index: 40;
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 5px;
-    padding: 7px 8px;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 4px;
+    padding: 7px 6px;
     background: var(--bg);
     border: 2px solid var(--ink);
     border-radius: var(--radius-pill);
     box-shadow: var(--shadow-win);
   }
   .mobile-dock .nav-pill {
-    padding: 7px 4px;
+    padding: 7px 3px;
     font-size: 11px;
     text-align: center;
   }
