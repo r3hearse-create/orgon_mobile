@@ -1017,7 +1017,7 @@ test('Raised 440Hz Burst Resonance Audio computes distinct per-motor resonator f
 
   const synth = new Layer0AudioSynth();
   assert.equal(synth.carrierHz, 440);
-  assert.equal(synth.mode, 'resonance');
+  assert.equal(synth.mode, 'harmonic');
   assert.equal(synth.wetMix, 0.85);
 
   const net = new WaveSoANetwork({
@@ -1306,6 +1306,68 @@ test('Lock-On Dopamine Maturation Signal triggers on both vector-line lock-on an
     `Dopamine maturation signal must mature locked vector lines into FLAG_PERMANENT within 1 octave (got ${lineStats.permanentBranches})`,
   );
 });
+
+test('Calm operator inertia, interior permanent operator maturation, non-perimeter spatial balance, and octave-phrased Harmonic Burst', async () => {
+  const { Layer0AudioSynth, computeBurstCadenceMs } = await import('../src/audio.ts');
+
+  // 1. Harmonic Burst is default and octave phrasing rests calmly when Chron-locked instead of endless chatter!
+  const synth = new Layer0AudioSynth();
+  assert.equal(synth.mode, 'harmonic');
+  const activeMs = computeBurstCadenceMs(10, { lockRatio: 0.25, beatRate: 0, polarity: 0, settlingTicks: 2, regime: 'SEARCH' }, false);
+  const beatMs = computeBurstCadenceMs(10, { lockRatio: 0, beatRate: 0.75, polarity: 0, settlingTicks: 0, regime: 'OPPONENT_BEAT' }, false);
+  const settledRestMs = computeBurstCadenceMs(10, { lockRatio: 1, beatRate: 0, polarity: 0, settlingTicks: 16, regime: 'FAINT_OVERLAP' }, true);
+  assert.equal(activeMs, 400, `Expected half-octave 400ms phrase cadence at 10Hz (got ${activeMs})`);
+  assert.ok(beatMs < activeMs, `Opponent beat cadence (${beatMs}ms) should be tighter than neutral (${activeMs}ms)`);
+  assert.ok(settledRestMs >= 1200, `Chron-locked unchanged state must rest calmly >= 1200ms (got ${settledRestMs}ms)`);
+
+  // 2. Calm 4x slower operator inertia: over first 20 ticks of alternating input, operators do NOT churn prematurely!
+  const net = new WaveSoANetwork({
+    maxNodes: 8192,
+    portLayout: 'circle',
+    portCount: 16,
+    activeBudget: 2400,
+    growthPerTick: 6,
+    seed: 5252,
+  });
+  let s = net.getStats();
+  for (let t = 0; t < 20; t++) {
+    s = net.step(t % 2 === 0 ? 'ABC' : 'CBA');
+  }
+  assert.equal(
+    s.prunedCount,
+    0,
+    `Expected calm high-inertia operators with 0 rewrites in first 20 ticks (got ${s.prunedCount})`,
+  );
+
+  // 3. Interior permanent operators mature across interior crystallized hubs (not ONLY Motor Port feeders!)
+  for (let t = 0; t < 35; t++) {
+    s = net.step('ABC CBA');
+  }
+  let interiorPerm = 0;
+  for (let b = 0; b < net.branchCount; b++) {
+    if ((net.brFlags[b] & FLAG_ALIVE) === 0 || (net.brFlags[b] & FLAG_PERMANENT) === 0) continue;
+    if (net.termRole[net.brDst[b]] !== ROLE_MOTOR_PORT) interiorPerm++;
+  }
+  assert.ok(
+    interiorPerm >= 15,
+    `Expected permanent operators to mature across interior branches, not just Motor Ports (got interiorPerm=${interiorPerm})`,
+  );
+
+  // 4. Spatial balance: growing 1,200 branches distributes cleanly across open interior rather than orbiting the perimeter rim!
+  net.growBurst(1200, 'ABC CBA');
+  let interiorTerms = 0;
+  let rimTerms = 0;
+  for (let id = 16; id < net.termCount; id++) {
+    const dist = Math.hypot(net.termX[id] - 0.5, net.termY[id] - 0.5);
+    if (dist > 0.43) rimTerms++;
+    else interiorTerms++;
+  }
+  assert.ok(
+    interiorTerms > rimTerms * 2,
+    `Expected organic interior canopy instead of perimeter rim pile-up (interior=${interiorTerms}, rim=${rimTerms})`,
+  );
+});
+
 
 
 

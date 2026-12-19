@@ -516,7 +516,14 @@ export class WaveSoANetwork {
     this.activeBranchIds = new Uint32Array(Q);
 
     this.initAlignedPorts(this.portCount);
-    this.growBurst(160, 'ABC CBA A.3');
+    // Seed 2 symmetric starter branches per Input Port so the initial canopy begins radially balanced around the ring!
+    const initLen = packWordGroupToBuf('ABC CBA A.3', _burstBuf, 0, MAX_PACKED_SYMS);
+    for (let r = 0; r < 2; r++) {
+      for (let i = 0; i < this.inputPortIds.length; i++) {
+        this.sproutOutwardBranch(this.inputPortIds[i], _burstBuf, initLen);
+      }
+    }
+    this.growBurst(128, 'ABC CBA A.3');
   }
 
   private ensureTermWordCap(id: number): void {
@@ -1012,18 +1019,34 @@ export class WaveSoANetwork {
     const baseStep = ringArc;
     if (this.portLayout === 'circle') {
       const distCenter = Math.hypot(px - 0.5, py - 0.5);
-      if (distCenter > 0.5 - ringArc) {
-        angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
+      // Gently curve back into the local mid-field instead of orbiting the outer perimeter ring!
+      if (distCenter > 0.5 - ringArc * 1.5) {
+        const radial = Math.atan2(py - 0.5, px - 0.5);
+        const aPlus = radial + Math.PI * 0.62;
+        const aMinus = radial - Math.PI * 0.62;
+        if (this.lastChunkError) {
+          const ePlus = this.getSpatialError(px + Math.cos(aPlus) * baseStep, py + Math.sin(aPlus) * baseStep);
+          const eMinus = this.getSpatialError(px + Math.cos(aMinus) * baseStep, py + Math.sin(aMinus) * baseStep);
+          angle = ePlus > eMinus ? aPlus : eMinus > ePlus ? aMinus : this.rng() < 0.5 ? aPlus : aMinus;
+        } else {
+          angle = this.rng() < 0.5 ? aPlus : aMinus;
+        }
       }
-    } else if (py < ringArc) {
-      angle = (this.rng() * 2 - 1) * (Math.PI / 2);
+    } else if (py < ringArc * 1.5) {
+      angle = Math.PI * 0.5 + (this.rng() * 2 - 1) * (Math.PI / 3);
     }
 
     const absZ = Math.abs(nextZ);
     const depthScale = 1 - absZ / (LAYER_MAX * 2);
     const stepDist = baseStep * (1.0 + this.rng() * depthScale);
-    const nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
-    const ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+    let nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+    let ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+    // If spatial error map is active and candidate stepped into a zero-error locked chunk, mirror the spread back into the hot region
+    if (this.lastChunkError && this.getSpatialError(nx, ny) <= 1 / OCTAVE && this.getSpatialError(px, py) > 1 / OCTAVE) {
+      angle = pAngle - spread;
+      nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+      ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+    }
 
     let seedBuf: Uint8Array;
     let seedOff = 0;
@@ -1116,24 +1139,36 @@ export class WaveSoANetwork {
     const limit = Math.min(count, availSlots);
     const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
 
+    const portEnd = this.inputPortIds.length + this.motorPortIds.length;
     const pickCandidate = (): number => {
-      if (this.termCount < 48 || this.rng() < 2 / OCTAVE) {
+      // Once initial seeds exist, sprout 15/16 from interior crystallized terminals (preventing dense input-ring clumps!)
+      if (this.termCount < 32 || this.rng() < 1 / (OCTAVE * 2)) {
         return this.inputPortIds[(this.rng() * this.inputPortIds.length) | 0];
       }
-      const windowStart = Math.max(0, this.termCount - 4096);
-      return windowStart + ((this.rng() * (this.termCount - windowStart)) | 0);
+      const windowStart = Math.max(portEnd, this.termCount - 4096);
+      const span = Math.max(1, this.termCount - windowStart);
+      const a = windowStart + ((this.rng() * span) | 0);
+      if (hasSpatialMap) return a;
+      const b = windowStart + ((this.rng() * span) | 0);
+      // When no spatial error map is driving growth, prefer less-crowded interior terminals so the web distributes evenly
+      return this.termFanIn[b] < this.termFanIn[a] ? b : a;
     };
 
     for (let i = 0; i < limit; i++) {
       let parentId = pickCandidate();
       // Principle IV: Closed-loop 2D Bit-Board spatial error steers sprouting to unresolved quadrants!
       if (hasSpatialMap) {
-        const altId = pickCandidate();
-        const errA = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
-        const errB = this.getSpatialError(this.termX[altId], this.termY[altId]);
-        if (errB > errA) parentId = altId;
-        const chosenErr = Math.max(errA, errB);
-        if (count <= OCTAVE && chosenErr < 1 / OCTAVE && this.rng() >= 1 / OCTAVE) {
+        let bestErr = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
+        for (let k = 0; k < 3; k++) {
+          const altId = pickCandidate();
+          const altErr = this.getSpatialError(this.termX[altId], this.termY[altId]);
+          if (altErr > bestErr) {
+            bestErr = altErr;
+            parentId = altId;
+          }
+        }
+        // Principle IV: Already-locked spatial chunks (chunkError <= 1/8) stop sprouting automatically!
+        if (count <= OCTAVE * 2 && bestErr <= 1 / OCTAVE) {
           continue;
         }
       }
@@ -1559,12 +1594,7 @@ export class WaveSoANetwork {
             this.permanentBranches++;
             this.tickMaturedLines++;
           }
-        } else if (!isPerm) {
-          if (this.brVitality[bId] > 1) this.brVitality[bId]--;
-          this.brTrust[bId] = Math.min(
-            TRUST_MAX,
-            Math.round((this.brVitality[bId] / Math.max(1, localOct * 2)) * TRUST_MAX),
-          );
+        } else if (!isPerm && ((this.tick + bId) & 3) === 0) {
           if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < localOct >> 1) {
             this.brConsolidation[bId]--;
           }
@@ -1968,15 +1998,19 @@ export class WaveSoANetwork {
       const isPerm = (this.brFlags[cur] & FLAG_PERMANENT) !== 0;
       const localOct = Math.min(255, localOctaveForDepth(this.brZ[cur]));
       const maxVit = Math.min(255, localOct * 2);
+      const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
+      const curRatio = this.brSurpriseRatio[cur];
+      const curErr = this.brSurpriseBits[cur];
+      const isHarmonicCoWinner = curRatio <= harmonicCut || (this.brFlags[cur] & FLAG_LOCKED) !== 0;
 
-      if (cur === bestId) {
-        this.brFlags[cur] |= FLAG_WINNER;
+      if (cur === bestId || isHarmonicCoWinner) {
+        if (cur === bestId) this.brFlags[cur] |= FLAG_WINNER;
+        else this.brFlags[cur] &= ~FLAG_WINNER;
         this.brEligibility[cur] = OCTAVE;
 
-        // Principle IV: Local-octave permanence threshold (1 unbroken local Chron octave at depth z!)
-        const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
-        if (bestRatio <= harmonicCut) {
-          const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
+        // Principle IV: Any accurate / locked circuit at a hub (not just 1 winner!) matures into permanent operators!
+        if (curRatio <= harmonicCut) {
+          const gain = (curErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
           const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
           this.brVitality[cur] = nextVit;
           const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
@@ -1987,7 +2021,7 @@ export class WaveSoANetwork {
             this.permanentBranches++;
             this.tickMaturedLines++;
           }
-        } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
+        } else if (curRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
           this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
           const nextCons = Math.min(localOct, this.brConsolidation[cur] + 1);
           this.brConsolidation[cur] = nextCons;
@@ -1998,9 +2032,11 @@ export class WaveSoANetwork {
             this.tickMaturedLines++;
           }
         } else if (!isPerm) {
-          // High-surprise lone dead-end twig or non-resonant winner pays metabolic cost!
-          if (this.brVitality[cur] > 0) this.brVitality[cur]--;
-          if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
+          // Calm quarter-octave metabolic decay (1 vitality per 4 ticks -> 32 ticks = 3.2s steady at z=0!)
+          if (((this.tick + cur) & 3) === 0 && this.brVitality[cur] > 0) {
+            this.brVitality[cur]--;
+          }
+          if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1 && ((this.tick + cur) & 3) === 0) {
             this.brConsolidation[cur]--;
           }
           if (isLoneDeadEnd && this.brVitality[cur] === 0) {
@@ -2018,9 +2054,9 @@ export class WaveSoANetwork {
           this.brVitality[cur] = Math.max(localOct, this.brVitality[cur]);
           this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
         } else {
-          const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
-          if (deltaRatio > 0 || this.brSurpriseRatio[cur] > OCTAVE) {
-            // Strictly 1 vitality/tick decay -> guarantees a full 1-local-octave grace window (localOct ticks)!
+          const deltaRatio = curRatio - bestRatio;
+          // High-inertia quarter-octave decay: operators stay steady for 4 * localOct ticks (32 ticks at z=0) before rescue!
+          if ((deltaRatio > 0 || curRatio > OCTAVE) && ((this.tick + cur) & 3) === 0) {
             if (this.brVitality[cur] > 0) this.brVitality[cur]--;
             if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
               this.brConsolidation[cur]--;
@@ -2031,7 +2067,7 @@ export class WaveSoANetwork {
           const isFrozen = (this.brFlags[cur] & FLAG_FROZEN) !== 0;
           if (!isFrozen && this.brVitality[cur] === 0) {
             if (this.brRewrites[cur] < 1) {
-              // 1 targeted chiral coordinate-descent rescue (2 local octaves to prove itself before structural deletion)
+              // 1 targeted chiral coordinate-descent rescue (another 4 * localOct = 32 ticks steady before pruning -> 64 = 8^2 total!)
               let nextG: { lo: number; hi: number; len: number };
               if (this.rng() >= noveltyFloor) {
                 const edit = synthesizeDirectedOperatorFromBuf(
@@ -2065,14 +2101,14 @@ export class WaveSoANetwork {
               this.brGenomeLo[cur] = nextG.lo;
               this.brGenomeHi[cur] = nextG.hi;
               this.brGenomeLen[cur] = nextG.len;
-              this.brVitality[cur] = Math.min(255, localOct * 2);
+              this.brVitality[cur] = localOct;
               this.brTrust[cur] = TRUST_INIT;
               this.brConsolidation[cur] = 0;
               this.brEligibility[cur] = 0;
               this.brRewrites[cur]++;
               this.prunedCount++;
             } else {
-              // Principle IV: Metabolic starvation after exhausting rewrites -> TRUE STRUCTURAL PRUNE!
+              // Principle IV: Metabolic starvation after full squared-octave trial -> TRUE STRUCTURAL PRUNE!
               this.pruneBranch(cur);
               cur = nextCur;
               hops++;

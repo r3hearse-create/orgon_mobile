@@ -716,9 +716,10 @@ export class OrgonSpiderAgent {
         : nextObs.foveaWord;
 
     if (res.dopamine > 0.15) {
-      const creditSpan = res.dopamine >= 0.3 ? Math.min(4, this.epTrace.length) : 1;
+      const creditSpan = res.dopamine >= 0.5 ? Math.min(4, this.epTrace.length) : 1;
       for (let k = 0; k < creditSpan; k++) {
         const st = this.epTrace[this.epTrace.length - 1 - k];
+        if (st.action === SPIDER_ACT_BACK) continue; // never reward back-tracking loops!
         const decay = 1 / (1 + k * 0.5);
         this.net.memory.recordEpisode(
           st.ctxLo,

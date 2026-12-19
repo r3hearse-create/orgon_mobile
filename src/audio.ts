@@ -60,6 +60,28 @@ export function computeMotorResonatorParams(
   return { index: idx, freqHz, q, gain, burstSec, pan };
 }
 
+/**
+ * Principle I + III + V — Base-8 Octave-Phrased Burst Cadence:
+ * Coalesces asynchronous motor fires into coherent unified harmonic chord bursts rather than chaotic polyrhythms:
+ * - Active change / search: half-octave pulse (4 ticks = 400ms at 10 Hz)
+ * - Opponent beat tension: quarter-octave pulse (2 ticks = 200ms at 10 Hz)
+ * - Chron-locked steady state (unchanged chord): calm 2-octave breathing rest (16 ticks = 1.6s at 10 Hz)
+ */
+export function computeBurstCadenceMs(
+  tickHz: number,
+  chron?: ChronState,
+  unchangedState = false,
+): number {
+  const periodMs = 1000 / Math.max(1, tickHz);
+  if (chron && chron.regime === 'FAINT_OVERLAP' && chron.lockRatio >= 0.75 && unchangedState) {
+    return Math.max(1200, Math.min(2400, periodMs * 16));
+  }
+  if (chron && chron.regime === 'OPPONENT_BEAT') {
+    return Math.max(180, Math.min(450, periodMs * 2));
+  }
+  return Math.max(240, Math.min(900, periodMs * 4));
+}
+
 export class Layer0AudioSynth {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -73,12 +95,13 @@ export class Layer0AudioSynth {
   private liveSourceActive = false;
 
   enabled = false;
-  mode: SynthMode = 'resonance';
+  mode: SynthMode = 'harmonic'; // Rich Harmonic Burst default (Live Resonance Bank & PDM 1 click away!)
   carrierHz = 440; // Raised default A4 projection lens (bright & clear on phone speakers)
-  tickHz = 10; // Live simulation tick rate — drives burst duration & cadence with zero hardcoded ms!
+  tickHz = 10; // Live simulation tick rate — drives burst duration & octave phrasing with zero hardcoded ms!
   wetMix = 0.85; // 0..1 resonance wet mix for live audio pass-through bursts
   lastBurstCount = 0;
   private lastBurstAt = 0;
+  private lastSpokenSig = '';
 
   private bandHz(b: number): number {
     return this.carrierHz * BASE8_RATIOS[b & 7];
@@ -254,15 +277,24 @@ export class Layer0AudioSynth {
     if (!ctx) return;
     this.ensureResonanceBank(ctx);
 
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    // Sync crisp burst cadence directly to simulation tick period (1000 / tickHz)
-    const minGapMs = Math.max(75, Math.min(250, 1000 / Math.max(1, this.tickHz)));
-    if (!force && nowMs - this.lastBurstAt < minGapMs) return;
-
     const firing = profiles.filter((p) => p.fired);
-    const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 4) : [];
+    const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 3) : [];
     if (activeSet.length === 0) return;
 
+    // Sort by harmonic lock + energy so the most coherent motors lead the unified chord
+    const ranked = activeSet
+      .slice()
+      .sort((a, b) => b.chronLock + b.charge - (a.chronLock + a.charge))
+      .slice(0, 3);
+    const sig = ranked.map((p) => `${p.index}:${p.word}`).join('|');
+    const unchanged = sig === this.lastSpokenSig;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    // Base-8 octave phrasing: half-octave groove on change, calm 2-octave breathing rest when Chron-locked!
+    const minGapMs = computeBurstCadenceMs(this.tickHz, chron, unchanged);
+    if (!force && nowMs - this.lastBurstAt < minGapMs) return;
+
+    this.lastSpokenSig = sig;
     this.lastBurstAt = nowMs;
     this.lastBurstCount++;
 
@@ -273,12 +305,12 @@ export class Layer0AudioSynth {
 
     // 1. LIVE AUDIO RESONANCE BURSTS: sculpt the actual live incoming audio through each firing motor's resonator!
     if (this.mode === 'resonance' && this.liveSourceActive && this.motorFilters.length >= 8) {
-      this.fireLiveResonanceBankBursts(ctx, activeSet, chron);
+      this.fireLiveResonanceBankBursts(ctx, ranked, chron);
       return;
     }
 
-    // 2. SYNTHETIC PER-MOTOR RESONANCE BURSTS (440 Hz raised register, pure discrete burst envelopes — no drone!)
-    this.fireSynthMotorBursts(ctx, activeSet, chron);
+    // 2. RICH HARMONIC BURST CHORD (440 Hz raised register, unified onset — zero endless polyrhythmic chatter!)
+    this.fireSynthMotorBursts(ctx, ranked, chron);
   }
 
   /**
@@ -356,8 +388,8 @@ export class Layer0AudioSynth {
   }
 
   /**
-   * Bright, crisp per-motor discrete burst synthesizer (raised 440 Hz base pitch, zero continuous drone!).
-   * Each firing motor spawns a short resonant voice shaped by its own 8-band profile + Chron lock/beat.
+   * Rich, cohesive per-motor Harmonic Burst triad synthesizer (raised 440 Hz base pitch, zero continuous drone!).
+   * Launches the top 1..3 firing motors phase-aligned as a unified harmonic chord shaped by Chron lock & beat.
    */
   private fireSynthMotorBursts(
     ctx: AudioContext,
@@ -366,14 +398,14 @@ export class Layer0AudioSynth {
   ): void {
     const now = ctx.currentTime;
     const outDest = this.compressor ?? ctx.destination;
-    // Cap simultaneous burst voices per tick to 4 brightest motors for crystal clarity
-    const chosen = motors.slice(0, 4);
+    // Cap simultaneous burst voices per phrase to top 3 coherent motors for warm musical clarity
+    const chosen = motors.slice(0, 3);
     const normScale = 1 / Math.sqrt(chosen.length);
 
     for (let i = 0; i < chosen.length; i++) {
       const p = chosen[i];
       const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
-      const dur = params.burstSec;
+      const dur = Math.max(0.16, params.burstSec * 1.5);
 
       // Per-motor resonant bandpass filter sculpting the motor's own harmonic chirp burst
       const filt = ctx.createBiquadFilter();

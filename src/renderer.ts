@@ -625,29 +625,16 @@ export class WaveHybridRenderer {
     }
     ctx.restore();
 
-    // 2. Zoom-LOD Chiral Operator Glyphs on Selected Branch + Visible High-Priority Branches
+    // 2. Zoom-LOD Chiral Operator Glyphs across Selected + Permanent Interior Circuits + Active Frontier
     if (opts.showGlyphs) {
-      const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
+      const maxGlyphBranches = opts.zoom >= 1.4 ? 220 : 120;
       let shown = 0;
+      const drawnSet = new Set<number>();
 
-      // Always draw glyphs for selected branch first (only if alive!)
-      if (
-        opts.selectedBranchId !== null &&
-        opts.selectedBranchId < net.branchCount &&
-        (net.brFlags[opts.selectedBranchId] & FLAG_ALIVE) !== 0
-      ) {
-        this.drawBranchWithGlyphs(ctx, W, H, net, opts.selectedBranchId, opts, true);
-        shown++;
-      }
-
-      const activeN = net.activeBranchCount;
-      const stride = activeN > maxGlyphBranches ? Math.ceil(activeN / maxGlyphBranches) : 1;
-      for (let i = 0; i < activeN && shown < maxGlyphBranches; i += stride) {
-        const bId = net.activeBranchIds[i];
-        if (bId === opts.selectedBranchId) continue;
-        if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
-        if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
-        if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
+      const tryDrawGlyphBranch = (bId: number, isSel: boolean): boolean => {
+        if (drawnSet.has(bId)) return false;
+        if ((net.brFlags[bId] & FLAG_ALIVE) === 0) return false;
+        if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) return false;
 
         const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
         const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
@@ -657,12 +644,38 @@ export class WaveHybridRenderer {
           (p0.y < -20 && p1.y < -20) ||
           (p0.y > H + 20 && p1.y > H + 20)
         ) {
-          continue;
+          return false;
         }
-        if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 10) continue;
+        if (!isSel && Math.hypot(p1.x - p0.x, p1.y - p0.y) < 9) return false;
 
-        this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, false);
+        this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, isSel);
+        drawnSet.add(bId);
         shown++;
+        return true;
+      };
+
+      // Always draw glyphs for selected branch first (only if alive!)
+      if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount) {
+        tryDrawGlyphBranch(opts.selectedBranchId, true);
+      }
+
+      // Pass A: Sample PERMANENT interior operator circuits evenly across the whole canopy (not just Motor Port indices!)
+      const totalBr = net.branchCount;
+      const permBudget = Math.floor(maxGlyphBranches * 0.65);
+      const bStride = totalBr > permBudget * 3 ? Math.ceil(totalBr / (permBudget * 3)) : 1;
+      for (let bId = 0; bId < totalBr && shown < permBudget; bId += bStride) {
+        if ((net.brFlags[bId] & FLAG_PERMANENT) === 0) continue;
+        tryDrawGlyphBranch(bId, false);
+      }
+
+      // Pass B: Fill remaining glyph budget evenly across live propagating wavefront branches
+      const activeN = net.activeBranchCount;
+      const remBudget = Math.max(1, maxGlyphBranches - shown);
+      const aStride = activeN > remBudget ? Math.ceil(activeN / remBudget) : 1;
+      for (let i = 0; i < activeN && shown < maxGlyphBranches; i += aStride) {
+        const bId = net.activeBranchIds[i];
+        if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.2) continue;
+        tryDrawGlyphBranch(bId, false);
       }
     }
 

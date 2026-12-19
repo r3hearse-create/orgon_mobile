@@ -494,8 +494,8 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
               <div class="btn-row">
                 <select id="synthModeSelect" class="retro-select" aria-label="Burst audio mode">
-                  <option value="resonance" selected>LIVE RESONANCE BURST</option>
-                  <option value="harmonic">HARMONIC BURST</option>
+                  <option value="harmonic" selected>HARMONIC BURST</option>
+                  <option value="resonance">LIVE RESONANCE BURST</option>
                   <option value="pdm">1-BIT PDM BURST</option>
                 </select>
                 <select id="geomSelect" class="retro-select" aria-label="Board geometry">

@@ -2864,7 +2864,13 @@ class WaveSoANetwork {
         this.waveVisitedTick = new Uint32Array(N);
         this.activeBranchIds = new Uint32Array(Q);
         this.initAlignedPorts(this.portCount);
-        this.growBurst(160, 'ABC CBA A.3');
+        const initLen = packWordGroupToBuf('ABC CBA A.3', _burstBuf, 0, MAX_PACKED_SYMS);
+        for(let r = 0; r < 2; r++){
+            for(let i = 0; i < this.inputPortIds.length; i++){
+                this.sproutOutwardBranch(this.inputPortIds[i], _burstBuf, initLen);
+            }
+        }
+        this.growBurst(128, 'ABC CBA A.3');
     }
     ensureTermWordCap(id) {
         if (id < this.termWordCap) return;
@@ -3201,17 +3207,31 @@ class WaveSoANetwork {
         const baseStep = ringArc;
         if (this.portLayout === 'circle') {
             const distCenter = Math.hypot(px - 0.5, py - 0.5);
-            if (distCenter > 0.5 - ringArc) {
-                angle = Math.atan2(py - 0.5, px - 0.5) + (this.rng() < 0.5 ? Math.PI / 2 : -Math.PI / 2);
+            if (distCenter > 0.5 - ringArc * 1.5) {
+                const radial = Math.atan2(py - 0.5, px - 0.5);
+                const aPlus = radial + Math.PI * 0.62;
+                const aMinus = radial - Math.PI * 0.62;
+                if (this.lastChunkError) {
+                    const ePlus = this.getSpatialError(px + Math.cos(aPlus) * baseStep, py + Math.sin(aPlus) * baseStep);
+                    const eMinus = this.getSpatialError(px + Math.cos(aMinus) * baseStep, py + Math.sin(aMinus) * baseStep);
+                    angle = ePlus > eMinus ? aPlus : eMinus > ePlus ? aMinus : this.rng() < 0.5 ? aPlus : aMinus;
+                } else {
+                    angle = this.rng() < 0.5 ? aPlus : aMinus;
+                }
             }
-        } else if (py < ringArc) {
-            angle = (this.rng() * 2 - 1) * (Math.PI / 2);
+        } else if (py < ringArc * 1.5) {
+            angle = Math.PI * 0.5 + (this.rng() * 2 - 1) * (Math.PI / 3);
         }
         const absZ = Math.abs(nextZ);
         const depthScale = 1 - absZ / (LAYER_MAX * 2);
         const stepDist = baseStep * (1.0 + this.rng() * depthScale);
-        const nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
-        const ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+        let nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+        let ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+        if (this.lastChunkError && this.getSpatialError(nx, ny) <= 1 / OCTAVE && this.getSpatialError(px, py) > 1 / OCTAVE) {
+            angle = pAngle - spread;
+            nx = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, px + Math.cos(angle) * stepDist));
+            ny = Math.max(baseStep * 0.5, Math.min(1 - baseStep * 0.5, py + Math.sin(angle) * stepDist));
+        }
         let seedBuf;
         let seedOff = 0;
         let seedLen = 1;
@@ -3263,22 +3283,31 @@ class WaveSoANetwork {
         const availSlots = this.maxNodes - this.aliveBranchCount;
         const limit = Math.min(count, availSlots);
         const hasSpatialMap = this.lastChunkError !== null && this.lastChunkError.length >= 64;
+        const portEnd = this.inputPortIds.length + this.motorPortIds.length;
         const pickCandidate = ()=>{
-            if (this.termCount < 48 || this.rng() < 2 / OCTAVE) {
+            if (this.termCount < 32 || this.rng() < 1 / (OCTAVE * 2)) {
                 return this.inputPortIds[this.rng() * this.inputPortIds.length | 0];
             }
-            const windowStart = Math.max(0, this.termCount - 4096);
-            return windowStart + (this.rng() * (this.termCount - windowStart) | 0);
+            const windowStart = Math.max(portEnd, this.termCount - 4096);
+            const span = Math.max(1, this.termCount - windowStart);
+            const a = windowStart + (this.rng() * span | 0);
+            if (hasSpatialMap) return a;
+            const b = windowStart + (this.rng() * span | 0);
+            return this.termFanIn[b] < this.termFanIn[a] ? b : a;
         };
         for(let i = 0; i < limit; i++){
             let parentId = pickCandidate();
             if (hasSpatialMap) {
-                const altId = pickCandidate();
-                const errA = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
-                const errB = this.getSpatialError(this.termX[altId], this.termY[altId]);
-                if (errB > errA) parentId = altId;
-                const chosenErr = Math.max(errA, errB);
-                if (count <= OCTAVE && chosenErr < 1 / OCTAVE && this.rng() >= 1 / OCTAVE) {
+                let bestErr = this.getSpatialError(this.termX[parentId], this.termY[parentId]);
+                for(let k = 0; k < 3; k++){
+                    const altId = pickCandidate();
+                    const altErr = this.getSpatialError(this.termX[altId], this.termY[altId]);
+                    if (altErr > bestErr) {
+                        bestErr = altErr;
+                        parentId = altId;
+                    }
+                }
+                if (count <= OCTAVE * 2 && bestErr <= 1 / OCTAVE) {
                     continue;
                 }
             }
@@ -3600,9 +3629,7 @@ class WaveSoANetwork {
                         this.permanentBranches++;
                         this.tickMaturedLines++;
                     }
-                } else if (!isPerm) {
-                    if (this.brVitality[bId] > 1) this.brVitality[bId]--;
-                    this.brTrust[bId] = Math.min(TRUST_MAX, Math.round(this.brVitality[bId] / Math.max(1, localOct * 2) * TRUST_MAX));
+                } else if (!isPerm && (this.tick + bId & 3) === 0) {
                     if (this.brConsolidation[bId] > 0 && this.brConsolidation[bId] < localOct >> 1) {
                         this.brConsolidation[bId]--;
                     }
@@ -3866,12 +3893,16 @@ class WaveSoANetwork {
             const isPerm = (this.brFlags[cur] & FLAG_PERMANENT) !== 0;
             const localOct = Math.min(255, localOctaveForDepth(this.brZ[cur]));
             const maxVit = Math.min(255, localOct * 2);
-            if (cur === bestId) {
-                this.brFlags[cur] |= FLAG_WINNER;
+            const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
+            const curRatio = this.brSurpriseRatio[cur];
+            const curErr = this.brSurpriseBits[cur];
+            const isHarmonicCoWinner = curRatio <= harmonicCut || (this.brFlags[cur] & FLAG_LOCKED) !== 0;
+            if (cur === bestId || isHarmonicCoWinner) {
+                if (cur === bestId) this.brFlags[cur] |= FLAG_WINNER;
+                else this.brFlags[cur] &= ~FLAG_WINNER;
                 this.brEligibility[cur] = OCTAVE;
-                const harmonicCut = Math.max(OCTAVE, Math.round(OCTAVE_SQ / maxLenForDepth(this.brZ[cur])));
-                if (bestRatio <= harmonicCut) {
-                    const gain = (bestErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
+                if (curRatio <= harmonicCut) {
+                    const gain = (curErr === 0 ? 2 : 1) + spatialLockedBonus + dopaMatBonus;
                     const nextVit = Math.min(maxVit, this.brVitality[cur] + gain * 2);
                     this.brVitality[cur] = nextVit;
                     const nextCons = Math.min(localOct, this.brConsolidation[cur] + gain);
@@ -3882,7 +3913,7 @@ class WaveSoANetwork {
                         this.permanentBranches++;
                         this.tickMaturedLines++;
                     }
-                } else if (bestRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
+                } else if (curRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
                     this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
                     const nextCons = Math.min(localOct, this.brConsolidation[cur] + 1);
                     this.brConsolidation[cur] = nextCons;
@@ -3893,8 +3924,10 @@ class WaveSoANetwork {
                         this.tickMaturedLines++;
                     }
                 } else if (!isPerm) {
-                    if (this.brVitality[cur] > 0) this.brVitality[cur]--;
-                    if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
+                    if ((this.tick + cur & 3) === 0 && this.brVitality[cur] > 0) {
+                        this.brVitality[cur]--;
+                    }
+                    if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1 && (this.tick + cur & 3) === 0) {
                         this.brConsolidation[cur]--;
                     }
                     if (isLoneDeadEnd && this.brVitality[cur] === 0) {
@@ -3911,8 +3944,8 @@ class WaveSoANetwork {
                     this.brVitality[cur] = Math.max(localOct, this.brVitality[cur]);
                     this.brTrust[cur] = Math.max(TRUST_PERM_FLOOR, this.brTrust[cur]);
                 } else {
-                    const deltaRatio = this.brSurpriseRatio[cur] - bestRatio;
-                    if (deltaRatio > 0 || this.brSurpriseRatio[cur] > OCTAVE) {
+                    const deltaRatio = curRatio - bestRatio;
+                    if ((deltaRatio > 0 || curRatio > OCTAVE) && (this.tick + cur & 3) === 0) {
                         if (this.brVitality[cur] > 0) this.brVitality[cur]--;
                         if (this.brConsolidation[cur] > 0 && this.brConsolidation[cur] < localOct >> 1) {
                             this.brConsolidation[cur]--;
@@ -3933,7 +3966,7 @@ class WaveSoANetwork {
                             this.brGenomeLo[cur] = nextG.lo;
                             this.brGenomeHi[cur] = nextG.hi;
                             this.brGenomeLen[cur] = nextG.len;
-                            this.brVitality[cur] = Math.min(255, localOct * 2);
+                            this.brVitality[cur] = localOct;
                             this.brTrust[cur] = TRUST_INIT;
                             this.brConsolidation[cur] = 0;
                             this.brEligibility[cur] = 0;
@@ -5081,9 +5114,10 @@ class OrgonSpiderAgent {
         const nextObs = this.env.observeFovea();
         const responseWordToStore = res.typedOutput !== null ? this.env.userPrompt ? this.env.userPromptWave : encodeTextToWaveWord(this.env.hiddenCue) : nextObs.foveaWord;
         if (res.dopamine > 0.15) {
-            const creditSpan = res.dopamine >= 0.3 ? Math.min(4, this.epTrace.length) : 1;
+            const creditSpan = res.dopamine >= 0.5 ? Math.min(4, this.epTrace.length) : 1;
             for(let k = 0; k < creditSpan; k++){
                 const st = this.epTrace[this.epTrace.length - 1 - k];
+                if (st.action === SPIDER_ACT_BACK) continue;
                 const decay = 1 / (1 + k * 0.5);
                 this.net.memory.recordEpisode(st.ctxLo, st.ctxHi, st.inMask, st.inHash, st.action, res.dopamine * decay, 0, nextObs.inMask, responseWordToStore, this.stepCount);
             }
@@ -5367,6 +5401,16 @@ function computeMotorResonatorParams(profile, carrierHz = 440, tickHz = 10) {
         pan
     };
 }
+function computeBurstCadenceMs(tickHz, chron, unchangedState = false) {
+    const periodMs = 1000 / Math.max(1, tickHz);
+    if (chron && chron.regime === 'FAINT_OVERLAP' && chron.lockRatio >= 0.75 && unchangedState) {
+        return Math.max(1200, Math.min(2400, periodMs * 16));
+    }
+    if (chron && chron.regime === 'OPPONENT_BEAT') {
+        return Math.max(180, Math.min(450, periodMs * 2));
+    }
+    return Math.max(240, Math.min(900, periodMs * 4));
+}
 class Layer0AudioSynth {
     ctx = null;
     compressor = null;
@@ -5379,12 +5423,13 @@ class Layer0AudioSynth {
     connectedLiveSource = null;
     liveSourceActive = false;
     enabled = false;
-    mode = 'resonance';
+    mode = 'harmonic';
     carrierHz = 440;
     tickHz = 10;
     wetMix = 0.85;
     lastBurstCount = 0;
     lastBurstAt = 0;
+    lastSpokenSig = '';
     bandHz(b) {
         return this.carrierHz * BASE8_RATIOS[b & 7];
     }
@@ -5507,12 +5552,16 @@ class Layer0AudioSynth {
         const ctx = this.ensureContext();
         if (!ctx) return;
         this.ensureResonanceBank(ctx);
-        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        const minGapMs = Math.max(75, Math.min(250, 1000 / Math.max(1, this.tickHz)));
-        if (!force && nowMs - this.lastBurstAt < minGapMs) return;
         const firing = profiles.filter((p)=>p.fired);
-        const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 4) : [];
+        const activeSet = firing.length > 0 ? firing : force ? profiles.slice(0, 3) : [];
         if (activeSet.length === 0) return;
+        const ranked = activeSet.slice().sort((a, b)=>b.chronLock + b.charge - (a.chronLock + a.charge)).slice(0, 3);
+        const sig = ranked.map((p)=>`${p.index}:${p.word}`).join('|');
+        const unchanged = sig === this.lastSpokenSig;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const minGapMs = computeBurstCadenceMs(this.tickHz, chron, unchanged);
+        if (!force && nowMs - this.lastBurstAt < minGapMs) return;
+        this.lastSpokenSig = sig;
         this.lastBurstAt = nowMs;
         this.lastBurstCount++;
         if (this.mode === 'pdm' && pdmScanline && pdmScanline.length > 0) {
@@ -5520,10 +5569,10 @@ class Layer0AudioSynth {
             return;
         }
         if (this.mode === 'resonance' && this.liveSourceActive && this.motorFilters.length >= 8) {
-            this.fireLiveResonanceBankBursts(ctx, activeSet, chron);
+            this.fireLiveResonanceBankBursts(ctx, ranked, chron);
             return;
         }
-        this.fireSynthMotorBursts(ctx, activeSet, chron);
+        this.fireSynthMotorBursts(ctx, ranked, chron);
     }
     trigger(token, pdmScanline, force = false) {
         if (!this.enabled && !force) return;
@@ -5585,12 +5634,12 @@ class Layer0AudioSynth {
     fireSynthMotorBursts(ctx, motors, chron) {
         const now = ctx.currentTime;
         const outDest = this.compressor ?? ctx.destination;
-        const chosen = motors.slice(0, 4);
+        const chosen = motors.slice(0, 3);
         const normScale = 1 / Math.sqrt(chosen.length);
         for(let i = 0; i < chosen.length; i++){
             const p = chosen[i];
             const params = computeMotorResonatorParams(p, this.carrierHz, this.tickHz);
-            const dur = params.burstSec;
+            const dur = Math.max(0.16, params.burstSec * 1.5);
             const filt = ctx.createBiquadFilter();
             filt.type = 'bandpass';
             filt.Q.setValueAtTime(Math.min(10, params.q * 0.75), now);
@@ -7014,28 +7063,41 @@ class WaveHybridRenderer {
         }
         ctx.restore();
         if (opts.showGlyphs) {
-            const maxGlyphBranches = opts.zoom >= 1.4 ? 140 : 56;
+            const maxGlyphBranches = opts.zoom >= 1.4 ? 220 : 120;
             let shown = 0;
-            if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount && (net.brFlags[opts.selectedBranchId] & FLAG_ALIVE) !== 0) {
-                this.drawBranchWithGlyphs(ctx, W, H, net, opts.selectedBranchId, opts, true);
-                shown++;
-            }
-            const activeN = net.activeBranchCount;
-            const stride = activeN > maxGlyphBranches ? Math.ceil(activeN / maxGlyphBranches) : 1;
-            for(let i = 0; i < activeN && shown < maxGlyphBranches; i += stride){
-                const bId = net.activeBranchIds[i];
-                if (bId === opts.selectedBranchId) continue;
-                if ((net.brFlags[bId] & FLAG_ALIVE) === 0) continue;
-                if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) continue;
-                if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.3) continue;
+            const drawnSet = new Set();
+            const tryDrawGlyphBranch = (bId, isSel)=>{
+                if (drawnSet.has(bId)) return false;
+                if ((net.brFlags[bId] & FLAG_ALIVE) === 0) return false;
+                if (Math.abs(net.brZ[bId]) > opts.maxDepthFilter) return false;
                 const p0 = this.worldToScreen(net.termX[net.brSrc[bId]], net.termY[net.brSrc[bId]], W, H, opts);
                 const p1 = this.worldToScreen(net.termX[net.brDst[bId]], net.termY[net.brDst[bId]], W, H, opts);
                 if (p0.x < -20 && p1.x < -20 || p0.x > W + 20 && p1.x > W + 20 || p0.y < -20 && p1.y < -20 || p0.y > H + 20 && p1.y > H + 20) {
-                    continue;
+                    return false;
                 }
-                if (Math.hypot(p1.x - p0.x, p1.y - p0.y) < 10) continue;
-                this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, false);
+                if (!isSel && Math.hypot(p1.x - p0.x, p1.y - p0.y) < 9) return false;
+                this.drawBranchWithGlyphs(ctx, W, H, net, bId, opts, isSel);
+                drawnSet.add(bId);
                 shown++;
+                return true;
+            };
+            if (opts.selectedBranchId !== null && opts.selectedBranchId < net.branchCount) {
+                tryDrawGlyphBranch(opts.selectedBranchId, true);
+            }
+            const totalBr = net.branchCount;
+            const permBudget = Math.floor(maxGlyphBranches * 0.65);
+            const bStride = totalBr > permBudget * 3 ? Math.ceil(totalBr / (permBudget * 3)) : 1;
+            for(let bId = 0; bId < totalBr && shown < permBudget; bId += bStride){
+                if ((net.brFlags[bId] & FLAG_PERMANENT) === 0) continue;
+                tryDrawGlyphBranch(bId, false);
+            }
+            const activeN = net.activeBranchCount;
+            const remBudget = Math.max(1, maxGlyphBranches - shown);
+            const aStride = activeN > remBudget ? Math.ceil(activeN / remBudget) : 1;
+            for(let i = 0; i < activeN && shown < maxGlyphBranches; i += aStride){
+                const bId = net.activeBranchIds[i];
+                if (!(net.brFlags[bId] & (FLAG_WINNER | FLAG_PERMANENT)) && opts.zoom < 1.2) continue;
+                tryDrawGlyphBranch(bId, false);
             }
         }
         const maxHubs = opts.zoom >= 1.5 ? 160 : 48;
@@ -7803,8 +7865,8 @@ function mountWaveCpuV2(root) {
               <hr class="divider" />
               <div class="btn-row">
                 <select id="synthModeSelect" class="retro-select" aria-label="Burst audio mode">
-                  <option value="resonance" selected>LIVE RESONANCE BURST</option>
-                  <option value="harmonic">HARMONIC BURST</option>
+                  <option value="harmonic" selected>HARMONIC BURST</option>
+                  <option value="resonance">LIVE RESONANCE BURST</option>
                   <option value="pdm">1-BIT PDM BURST</option>
                 </select>
                 <select id="geomSelect" class="retro-select" aria-label="Board geometry">
