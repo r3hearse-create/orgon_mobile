@@ -639,6 +639,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
                 <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
                 <span>LOCK: <b id="errLockMat" style="color:#00B800;">0 br · 0/64c</b></span>
+                <span>RINGS: <b id="errRings" style="color:#0000FF;">0/16 · 0 brg</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
             </div>
@@ -1467,6 +1468,10 @@ export function mountWaveCpuV2(root: HTMLElement): void {
         const errLockEl = root.querySelector('#errLockMat') as HTMLElement | null;
         if (errLockEl) {
           errLockEl.textContent = `${fmtNum(lastStats.lockedLines)} br · ${lastStats.lockedChunks}/64c`;
+        }
+        const errRingsEl = root.querySelector('#errRings') as HTMLElement | null;
+        if (errRingsEl) {
+          errRingsEl.textContent = `${lastStats.clauseRingSpan}/16 · ${fmtNum(lastStats.crossRingBridges)} brg`;
         }
         (root.querySelector('#errEngrams') as HTMLElement).textContent = `${lastStats.memory.engramCount}`;
       }

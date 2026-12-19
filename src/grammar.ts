@@ -530,6 +530,122 @@ export function evaluateWordBuf(
   }
 }
 
+/**
+ * Discrete Inverse Chiral Target Propagation (ZERO GC, ZERO weights):
+ * Pulls a downstream target word-group P_T backward through the structural inverse of a chiral genome γ^{-1}(P_T),
+ * computing the exact upstream local target P_parent for multi-hop compositional credit assignment!
+ */
+export function pullbackTargetThroughGenome(
+  target: Uint8Array,
+  targetOff: number,
+  targetLen: number,
+  genLo: number,
+  genHi: number,
+  genLen: number,
+  maxLen: number,
+  dst: Uint8Array,
+  dstOff: number,
+  outMeta: WordEvalMeta,
+): void {
+  const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
+  let n = Math.max(1, Math.min(cap, targetLen));
+  for (let i = 0; i < n; i++) {
+    _symBuf[i] = target[targetOff + i] & 0x1f;
+  }
+
+  const opCount = Math.max(0, Math.min(16, genLen));
+  for (let oi = opCount - 1; oi >= 0; oi--) {
+    const nib = oi < 8 ? (genLo >>> (oi * 4)) & 0xf : (genHi >>> ((oi - 8) * 4)) & 0xf;
+    const op = (nib >>> 2) & 3;
+    const dir = (nib & 3) || DIR_R;
+
+    let firstEnd = n - 1;
+    for (let k = 0; k < n; k++) {
+      if (_symBuf[k] === SYM_SPACE) {
+        firstEnd = k - 1;
+        break;
+      }
+    }
+    let lastStart = 0;
+    for (let k = n - 1; k >= 0; k--) {
+      if (_symBuf[k] === SYM_SPACE) {
+        lastStart = k + 1;
+        break;
+      }
+    }
+
+    const wStart = dir === DIR_L ? 0 : lastStart;
+    let wEnd = dir === DIR_L ? firstEnd : n - 1;
+
+    if (op === OP_ROT) {
+      if (dir === DIR_L) {
+        // Inverse of left-rotate on leftmost word is right-rotate on leftmost word
+        if (firstEnd > 0) {
+          const last = _symBuf[firstEnd];
+          for (let k = firstEnd; k > 0; k--) _symBuf[k] = _symBuf[k - 1];
+          _symBuf[0] = last;
+        }
+      } else if (dir === DIR_R) {
+        // Inverse of right-rotate on rightmost word is left-rotate on rightmost word
+        if (n - 1 > lastStart) {
+          const first = _symBuf[lastStart];
+          for (let k = lastStart; k < n - 1; k++) _symBuf[k] = _symBuf[k + 1];
+          _symBuf[n - 1] = first;
+        }
+      } else {
+        // Mirror is self-inverse on outermost word(s)
+        const rev = (s: number, e: number) => {
+          for (let l = s, r = e; l < r; l++, r--) {
+            const t = _symBuf[l];
+            _symBuf[l] = _symBuf[r];
+            _symBuf[r] = t;
+          }
+        };
+        if (firstEnd > 0) rev(0, firstEnd);
+        if (lastStart > 0 && n - 1 > lastStart) rev(lastStart, n - 1);
+      }
+    } else if (op === OP_APP) {
+      // Inverse of append: strip boundary symbol(s) while preserving at least 1 letter in the word
+      if ((dir === DIR_R || dir === DIR_B) && wEnd > wStart && n > 1) {
+        for (let k = wEnd; k < n - 1; k++) _symBuf[k] = _symBuf[k + 1];
+        n--;
+        wEnd--;
+      }
+      if ((dir === DIR_L || dir === DIR_B) && wEnd > wStart && n > 1) {
+        for (let k = wStart; k < n - 1; k++) _symBuf[k] = _symBuf[k + 1];
+        n--;
+      }
+    } else if (op === OP_DUP) {
+      // Inverse of duplicate: collapse matching boundary duplicate(s)
+      if ((dir === DIR_R || dir === DIR_B) && wEnd > wStart && _symBuf[wEnd] === _symBuf[wEnd - 1]) {
+        for (let k = wEnd; k < n - 1; k++) _symBuf[k] = _symBuf[k + 1];
+        n--;
+        wEnd--;
+      }
+      if ((dir === DIR_L || dir === DIR_B) && wEnd > wStart && _symBuf[wStart] === _symBuf[wStart + 1]) {
+        for (let k = wStart; k < n - 1; k++) _symBuf[k] = _symBuf[k + 1];
+        n--;
+      }
+    } else if (op === OP_NEW) {
+      // Inverse of new seed word: drop trailing ' A' and/or leading 'A '
+      if ((dir === DIR_R || dir === DIR_B) && n > 2 && _symBuf[n - 2] === SYM_SPACE && _symBuf[n - 1] === 0) {
+        n -= 2;
+      }
+      if ((dir === DIR_L || dir === DIR_B) && n > 2 && _symBuf[0] === 0 && _symBuf[1] === SYM_SPACE) {
+        for (let k = 0; k < n - 2; k++) _symBuf[k] = _symBuf[k + 2];
+        n -= 2;
+      }
+    }
+  }
+
+  // Compute exact 32-bit structural mask & slope for the pulled-back upstream target
+  runChiralOpsOnSymBuf(n, 0, 0, 0, cap, 8, outMeta);
+  const outLen = outMeta.len;
+  for (let i = 0; i < outLen; i++) {
+    dst[dstOff + i] = _symBuf[i] & 0x1f;
+  }
+}
+
 const _legacyMeta: WordEvalMeta = { len: 1, mask: 0, slope: 0, halted: false };
 
 /**

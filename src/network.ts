@@ -17,6 +17,7 @@ import {
   packGenome,
   packWordGroupToBuf,
   popcount32,
+  pullbackTargetThroughGenome,
   surpriseMaskToBuf,
   synthesizeDirectedOperatorFromBuf,
   unpackWordGroupFromBuf,
@@ -37,6 +38,7 @@ export const FLAG_WINNER = 4;
 export const FLAG_FROZEN = 8;
 export const FLAG_PERMANENT = 16; // Long-term consolidated memory: chiral operators locked against mutation/pruning!
 export const FLAG_LOCKED = 32; // Principle III/IV: vector line currently locked on at zero or near-zero error (rho_s <= 1/8)!
+export const FLAG_BRIDGE = 64; // Cross-ring structural working-memory bridge linking an earlier Chron depth ring to live focus!
 
 // Principle I: Dimensionless Base-8 Octave Constants (zero arbitrary variable units!)
 export const OCTAVE = 8;
@@ -171,6 +173,8 @@ export interface NetworkStats {
   lockedLines: number; // active vector lines currently locked on at zero/near-zero error (rho_s <= 1/8)
   lockedChunks: number; // 8x8 Bit-Board spatial chunks locked on at zero/near-zero error (0..64)
   maturationSignal: number; // 0..1 combined vector-line & chunk-wise lock-on maturation pulse
+  crossRingBridges: number; // structural working-memory bridges crystallized between earlier Chron rings and live focus
+  clauseRingSpan: number; // consecutive depth rings (0..16) currently echoing live Chron working memory
   prunedCount: number;
   structuralPrunedCount: number;
   crystallizedCount: number;
@@ -428,6 +432,8 @@ export class WaveSoANetwork {
   private tickMaturedLines = 0;
   private lastLockedChunks = 0;
   private lastMaturationSignal = 0;
+  crossRingBridges = 0;
+  clauseRingSpan = 0;
   private depthTermCounts = new Uint32Array(LAYER_COUNT);
   private depthSurpriseSum = new Float32Array(LAYER_COUNT);
   private depthSurpriseN = new Uint32Array(LAYER_COUNT);
@@ -822,6 +828,7 @@ export class WaveSoANetwork {
     this.brEligibility[bId] = 0;
 
     if (this.aliveBranchCount > 0) this.aliveBranchCount--;
+    if ((flags & FLAG_BRIDGE) !== 0 && this.crossRingBridges > 0) this.crossRingBridges--;
     this.structuralPrunedCount++;
     if (this.freeBranchCount < this.freeBranchIds.length) {
       this.freeBranchIds[this.freeBranchCount++] = bId;
@@ -1006,10 +1013,27 @@ export class WaveSoANetwork {
     const pDir = this.termDir[parentId];
     const pRole = this.termRole[parentId];
 
-    const nextZ =
-      pRole === ROLE_INPUT_PORT
-        ? 0
-        : clampDepth(pZ + (pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1));
+    // Chron-directed Broad (-z) <-> Specific (+z) vertical routing:
+    // - FAINT_OVERLAP (settled shared overlap): sink downward (-z) into broader, slower subconscious foundations
+    // - CONTRAST (sharp residual surprise): climb upward (+z) into sharper, higher-focus specificity
+    // - OPPONENT_BEAT (contradiction/ambiguity): bifurcate across both directions to disambiguate
+    let nextZ = 0;
+    if (pRole !== ROLE_INPUT_PORT) {
+      const pBeat = popcount32(this.termChronBeatBits[parentId]);
+      const pAge = this.termChronAge[parentId];
+      const pSurp = this.termSurpriseBits[parentId];
+      let zStep: number;
+      if (pBeat >= 3) {
+        zStep = this.rng() < 0.5 ? -1 : 1; // OPPONENT_BEAT -> bifurcate broad & specific
+      } else if (pAge >= OCTAVE >> 1 && pSurp <= OCTAVE >> 1) {
+        zStep = -1; // FAINT_OVERLAP -> sink downward into broader shared basin
+      } else if (pSurp > OCTAVE >> 1) {
+        zStep = 1; // CONTRAST -> climb upward into finer specificity
+      } else {
+        zStep = pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1;
+      }
+      nextZ = clampDepth(pZ + zStep);
+    }
 
     // Principle I: Port-derived sector geometry (angular cone = ±2π/P, outward step = 1..2 × portArcSpacing)
     const sectorAngle = (Math.PI * 2) / this.portCount;
@@ -1526,6 +1550,91 @@ export class WaveSoANetwork {
       this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
     }
 
+    // 5b. Rolling Chron Depth-Ring Working Memory (z = 0 current word, consecutive rings ±1..±16 hold prior clause/sentence!)
+    //     When an earlier ring terminal resonates with Layer-0 via bitwise INHIBIT/Jaccard (> 0.5), crystallize a
+    //     cross-ring structural bridge (FLAG_BRIDGE) so working memory becomes the topology of the network itself!
+    let liveRingCount = 0;
+    let bestRingTerm = -1;
+    let bestRingJaccard = 0.5; // strict bitwise majority overlap required
+    for (let r = 1; r <= OCTAVE * 2; r++) {
+      const posIdx = depthToIdx(r);
+      const negIdx = depthToIdx(-r);
+      const posAct = this.depthActiveCount[posIdx] > 0;
+      const negAct = this.depthActiveCount[negIdx] > 0;
+      if (posAct || negAct) liveRingCount++;
+      if (r >= 2 && this.growthPerTick > 0 && (this.tick & (OCTAVE - 1)) === 0) {
+        for (const idx of [negIdx, posIdx]) {
+          const cand = this.depthBestTerm[idx];
+          if (cand < 0 || cand >= this.termCount) continue;
+          if (this.tick - this.termLastHopTick[cand] > OCTAVE) continue;
+          const rMask = this.termPredMask[cand];
+          const uBits = popcount32((worldMask | rMask) >>> 0);
+          if (uBits === 0) continue;
+          const jac = 1 - popcount32((worldMask ^ rMask) >>> 0) / uBits;
+          if (jac > bestRingJaccard) {
+            bestRingJaccard = jac;
+            bestRingTerm = cand;
+          }
+        }
+      }
+    }
+    this.clauseRingSpan = liveRingCount;
+
+    if (
+      bestRingTerm !== -1 &&
+      deepestActiveId !== -1 &&
+      deepestActiveId !== bestRingTerm &&
+      this.termRole[deepestActiveId] === ROLE_CRYSTALLIZED &&
+      this.termFanIn[deepestActiveId] < MAX_FAN_IN &&
+      (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)
+    ) {
+      // Avoid duplicate bridge between the exact same pair of terminals
+      let alreadyBridged = false;
+      let chk = this.termFirstIn[deepestActiveId];
+      let g = 0;
+      while (chk !== -1 && g < 32) {
+        if ((this.brFlags[chk] & FLAG_ALIVE) !== 0 && this.brSrc[chk] === bestRingTerm) {
+          alreadyBridged = true;
+          break;
+        }
+        chk = this.brNextIn[chk];
+        g++;
+      }
+      if (!alreadyBridged) {
+        const dstZ = this.termZ[deepestActiveId];
+        // Compact 2-to-4 op MDL chiral morphism bridging earlier Chron ring -> live focus hub
+        const gen = this.randomChiralGenome(2 + ((this.rng() * 3) | 0));
+        evaluateWordBuf(
+          this.termArrSyms,
+          bestRingTerm * WORD_STRIDE,
+          this.termArrLen[bestRingTerm],
+          gen.lo,
+          gen.hi,
+          gen.len,
+          maxLenForDepth(dstZ),
+          _evalBuf,
+          0,
+          _evalMeta,
+        );
+        const bridgeId = this.addBranch(
+          bestRingTerm,
+          deepestActiveId,
+          dstZ,
+          gen.lo,
+          gen.hi,
+          gen.len,
+          _evalBuf,
+          0,
+          _evalMeta.len,
+          _evalMeta.mask,
+        );
+        if (bridgeId >= 0) {
+          this.brFlags[bridgeId] |= FLAG_BRIDGE;
+          this.crossRingBridges++;
+        }
+      }
+    }
+
     // 6. Principle III & IV: Compute Vector-Line & Chunk-Wise Lock-On Maturation Signal + Broadcast Credit!
     this.activeBranchCount = activeCount;
     this.frozenBranches = frozenCount;
@@ -1906,14 +2015,21 @@ export class WaveSoANetwork {
     if (bestId === -1) return;
     const tOff = tId * WORD_STRIDE;
 
-    // 2-input cross-branch INHIBIT composition when convergent interior hub is NOT yet harmonically locked
+    // 2-input relational hub composition across the Broad (-z) <-> Specific (+z) axis:
+    // - On -z (broader foundation hubs): emit shared intersection (A1 & A2), shedding accidental specifics!
+    // - On +z / 0 (specific focus hubs): emit distinguishing INHIBIT residual (A1 & ~A2), sharpening contrast!
     if (
       this.termRole[tId] === ROLE_CRYSTALLIZED &&
       secondId !== -1 &&
       this.brSurpriseRatio[bestId] > OCTAVE &&
       this.brOutMask[bestId] !== this.brOutMask[secondId]
     ) {
-      const compMask = inhibit32(this.brOutMask[bestId], this.brOutMask[secondId]);
+      const m1 = this.brOutMask[bestId];
+      const m2 = this.brOutMask[secondId];
+      const compMask =
+        this.termZ[tId] < 0
+          ? (m1 & m2) >>> 0 // -z broadening: shared invariant intersection
+          : inhibit32(m1, m2); // +z specificity: distinguishing contrast residual
       if (compMask !== 0) {
         const compLen = surpriseMaskToBuf(compMask, this.termArrSyms, tOff);
         this.termArrLen[tId] = compLen;
@@ -1933,6 +2049,7 @@ export class WaveSoANetwork {
     let bestId = -1;
     let bestRatio = 255;
     let bestErr = 255;
+    let bestLen = 255; // MDL / Occam preference: on equal error, strictly prefer shorter chiral chain!
     let bestVit = -1;
 
     let cur = bId;
@@ -1941,10 +2058,16 @@ export class WaveSoANetwork {
       if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
         const rFixed = this.brSurpriseRatio[cur];
         const err = this.brSurpriseBits[cur];
+        const gLen = this.brGenomeLen[cur];
         const vit = this.brVitality[cur];
-        if (bestId === -1 || rFixed < bestRatio || (rFixed === bestRatio && vit > bestVit)) {
+        if (
+          bestId === -1 ||
+          rFixed < bestRatio ||
+          (rFixed === bestRatio && (gLen < bestLen || (gLen === bestLen && vit > bestVit)))
+        ) {
           bestRatio = rFixed;
           bestErr = err;
+          bestLen = gLen;
           bestVit = vit;
           bestId = cur;
         }
@@ -1960,6 +2083,31 @@ export class WaveSoANetwork {
 
     this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
     this.termSurpriseBits[tId] = bestErr;
+
+    // Multi-Hop Discrete Inverse Chiral Target Propagation:
+    // Pull unresolved downstream target P_T backward through γ^{-1}(P_T) to guide interior parent hub S!
+    if (bestRatio > OCTAVE && ((this.tick + tId) & (OCTAVE - 1)) === 0) {
+      const parentId = this.brSrc[bestId];
+      if (parentId >= 0 && parentId < this.termCount && this.termRole[parentId] === ROLE_CRYSTALLIZED) {
+        pullbackTargetThroughGenome(
+          this.termPredSyms,
+          tId * WORD_STRIDE,
+          this.termPredLen[tId],
+          this.brGenomeLo[bestId],
+          this.brGenomeHi[bestId],
+          this.brGenomeLen[bestId],
+          maxLenForDepth(this.termZ[parentId]),
+          _evalBuf,
+          0,
+          _evalMeta,
+        );
+        if (_evalMeta.mask !== 0 && _evalMeta.len > 0) {
+          this.copySyms(_evalBuf, 0, this.termPredSyms, parentId * WORD_STRIDE, _evalMeta.len);
+          this.termPredLen[parentId] = _evalMeta.len;
+          this.termPredMask[parentId] = _evalMeta.mask;
+        }
+      }
+    }
 
     const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
     const chunkMat = this.getChunkMaturationAt(this.termX[tId], this.termY[tId]);
@@ -2510,6 +2658,8 @@ export class WaveSoANetwork {
       lockedLines: this.tickLockedLines,
       lockedChunks: this.lastLockedChunks,
       maturationSignal: this.lastMaturationSignal,
+      crossRingBridges: this.crossRingBridges,
+      clauseRingSpan: this.clauseRingSpan,
       prunedCount: this.prunedCount,
       structuralPrunedCount: this.structuralPrunedCount,
       crystallizedCount: this.crystallizedCount,

@@ -16,6 +16,7 @@ import {
 import type { BitBoardEngine, BoardViewMode } from './bitboard.ts';
 import {
   FLAG_ALIVE,
+  FLAG_BRIDGE,
   FLAG_FROZEN,
   FLAG_PERMANENT,
   FLAG_WINNER,
@@ -483,6 +484,11 @@ export class WaveHybridRenderer {
         r = 1.0;
         g = 0.0;
         b = 0.0;
+      } else if (flags & FLAG_BRIDGE) {
+        // Structural working-memory bridge linking an earlier Chron depth ring to live focus: crisp primary blue ink
+        r = 0.0;
+        g = 0.0;
+        b = 1.0;
       } else if (flags & FLAG_PERMANENT) {
         // Long-term permanent consolidated memory: solid crisp emerald green ink
         r = 0.0;

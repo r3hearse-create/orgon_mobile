@@ -1460,6 +1460,93 @@ function evaluateWordBuf(src, srcOff, srcLen, genLo, genHi, genLen, maxLen, dst,
         dst[dstOff + i] = _symBuf[i] & 0x1f;
     }
 }
+function pullbackTargetThroughGenome(target, targetOff, targetLen, genLo, genHi, genLen, maxLen, dst, dstOff, outMeta) {
+    const cap = Math.max(2, Math.min(MAX_PACKED_SYMS, maxLen));
+    let n = Math.max(1, Math.min(cap, targetLen));
+    for(let i = 0; i < n; i++){
+        _symBuf[i] = target[targetOff + i] & 0x1f;
+    }
+    const opCount = Math.max(0, Math.min(16, genLen));
+    for(let oi = opCount - 1; oi >= 0; oi--){
+        const nib = oi < 8 ? genLo >>> oi * 4 & 0xf : genHi >>> (oi - 8) * 4 & 0xf;
+        const op = nib >>> 2 & 3;
+        const dir = nib & 3 || DIR_R;
+        let firstEnd = n - 1;
+        for(let k = 0; k < n; k++){
+            if (_symBuf[k] === SYM_SPACE) {
+                firstEnd = k - 1;
+                break;
+            }
+        }
+        let lastStart = 0;
+        for(let k = n - 1; k >= 0; k--){
+            if (_symBuf[k] === SYM_SPACE) {
+                lastStart = k + 1;
+                break;
+            }
+        }
+        const wStart = dir === DIR_L ? 0 : lastStart;
+        let wEnd = dir === DIR_L ? firstEnd : n - 1;
+        if (op === OP_ROT) {
+            if (dir === DIR_L) {
+                if (firstEnd > 0) {
+                    const last = _symBuf[firstEnd];
+                    for(let k = firstEnd; k > 0; k--)_symBuf[k] = _symBuf[k - 1];
+                    _symBuf[0] = last;
+                }
+            } else if (dir === DIR_R) {
+                if (n - 1 > lastStart) {
+                    const first = _symBuf[lastStart];
+                    for(let k = lastStart; k < n - 1; k++)_symBuf[k] = _symBuf[k + 1];
+                    _symBuf[n - 1] = first;
+                }
+            } else {
+                const rev = (s, e)=>{
+                    for(let l = s, r = e; l < r; l++, r--){
+                        const t = _symBuf[l];
+                        _symBuf[l] = _symBuf[r];
+                        _symBuf[r] = t;
+                    }
+                };
+                if (firstEnd > 0) rev(0, firstEnd);
+                if (lastStart > 0 && n - 1 > lastStart) rev(lastStart, n - 1);
+            }
+        } else if (op === OP_APP) {
+            if ((dir === DIR_R || dir === DIR_B) && wEnd > wStart && n > 1) {
+                for(let k = wEnd; k < n - 1; k++)_symBuf[k] = _symBuf[k + 1];
+                n--;
+                wEnd--;
+            }
+            if ((dir === DIR_L || dir === DIR_B) && wEnd > wStart && n > 1) {
+                for(let k = wStart; k < n - 1; k++)_symBuf[k] = _symBuf[k + 1];
+                n--;
+            }
+        } else if (op === OP_DUP) {
+            if ((dir === DIR_R || dir === DIR_B) && wEnd > wStart && _symBuf[wEnd] === _symBuf[wEnd - 1]) {
+                for(let k = wEnd; k < n - 1; k++)_symBuf[k] = _symBuf[k + 1];
+                n--;
+                wEnd--;
+            }
+            if ((dir === DIR_L || dir === DIR_B) && wEnd > wStart && _symBuf[wStart] === _symBuf[wStart + 1]) {
+                for(let k = wStart; k < n - 1; k++)_symBuf[k] = _symBuf[k + 1];
+                n--;
+            }
+        } else if (op === OP_NEW) {
+            if ((dir === DIR_R || dir === DIR_B) && n > 2 && _symBuf[n - 2] === SYM_SPACE && _symBuf[n - 1] === 0) {
+                n -= 2;
+            }
+            if ((dir === DIR_L || dir === DIR_B) && n > 2 && _symBuf[0] === 0 && _symBuf[1] === SYM_SPACE) {
+                for(let k = 0; k < n - 2; k++)_symBuf[k] = _symBuf[k + 2];
+                n -= 2;
+            }
+        }
+    }
+    runChiralOpsOnSymBuf(n, 0, 0, 0, cap, 8, outMeta);
+    const outLen = outMeta.len;
+    for(let i = 0; i < outLen; i++){
+        dst[dstOff + i] = _symBuf[i] & 0x1f;
+    }
+}
 const _legacyMeta = {
     len: 1,
     mask: 0,
@@ -2630,6 +2717,7 @@ const FLAG_WINNER = 4;
 const FLAG_FROZEN = 8;
 const FLAG_PERMANENT = 16;
 const FLAG_LOCKED = 32;
+const FLAG_BRIDGE = 64;
 const OCTAVE = 8;
 const OCTAVE_SQ = 64;
 const RING_RADIUS = 1 / OCTAVE;
@@ -2813,6 +2901,8 @@ class WaveSoANetwork {
     tickMaturedLines = 0;
     lastLockedChunks = 0;
     lastMaturationSignal = 0;
+    crossRingBridges = 0;
+    clauseRingSpan = 0;
     depthTermCounts = new Uint32Array(LAYER_COUNT);
     depthSurpriseSum = new Float32Array(LAYER_COUNT);
     depthSurpriseN = new Uint32Array(LAYER_COUNT);
@@ -3121,6 +3211,7 @@ class WaveSoANetwork {
         this.brConsolidation[bId] = 0;
         this.brEligibility[bId] = 0;
         if (this.aliveBranchCount > 0) this.aliveBranchCount--;
+        if ((flags & FLAG_BRIDGE) !== 0 && this.crossRingBridges > 0) this.crossRingBridges--;
         this.structuralPrunedCount++;
         if (this.freeBranchCount < this.freeBranchIds.length) {
             this.freeBranchIds[this.freeBranchCount++] = bId;
@@ -3228,7 +3319,23 @@ class WaveSoANetwork {
         const pZ = this.termZ[parentId];
         const pDir = this.termDir[parentId];
         const pRole = this.termRole[parentId];
-        const nextZ = pRole === ROLE_INPUT_PORT ? 0 : clampDepth(pZ + (pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1));
+        let nextZ = 0;
+        if (pRole !== ROLE_INPUT_PORT) {
+            const pBeat = popcount32(this.termChronBeatBits[parentId]);
+            const pAge = this.termChronAge[parentId];
+            const pSurp = this.termSurpriseBits[parentId];
+            let zStep;
+            if (pBeat >= 3) {
+                zStep = this.rng() < 0.5 ? -1 : 1;
+            } else if (pAge >= OCTAVE >> 1 && pSurp <= OCTAVE >> 1) {
+                zStep = -1;
+            } else if (pSurp > OCTAVE >> 1) {
+                zStep = 1;
+            } else {
+                zStep = pDir !== 0 ? pDir : this.rng() < 0.5 ? 1 : -1;
+            }
+            nextZ = clampDepth(pZ + zStep);
+        }
         const sectorAngle = Math.PI * 2 / this.portCount;
         const spread = (this.rng() * 2 - 1) * sectorAngle;
         let angle = pAngle + spread;
@@ -3614,6 +3721,58 @@ class WaveSoANetwork {
             }
             this.waveNextCount = this.enqueueOutgoing(tId, this.waveNext, this.waveNextCount, budget, nextStamp);
         }
+        let liveRingCount = 0;
+        let bestRingTerm = -1;
+        let bestRingJaccard = 0.5;
+        for(let r = 1; r <= OCTAVE * 2; r++){
+            const posIdx = depthToIdx(r);
+            const negIdx = depthToIdx(-r);
+            const posAct = this.depthActiveCount[posIdx] > 0;
+            const negAct = this.depthActiveCount[negIdx] > 0;
+            if (posAct || negAct) liveRingCount++;
+            if (r >= 2 && this.growthPerTick > 0 && (this.tick & OCTAVE - 1) === 0) {
+                for (const idx of [
+                    negIdx,
+                    posIdx
+                ]){
+                    const cand = this.depthBestTerm[idx];
+                    if (cand < 0 || cand >= this.termCount) continue;
+                    if (this.tick - this.termLastHopTick[cand] > OCTAVE) continue;
+                    const rMask = this.termPredMask[cand];
+                    const uBits = popcount32((worldMask | rMask) >>> 0);
+                    if (uBits === 0) continue;
+                    const jac = 1 - popcount32((worldMask ^ rMask) >>> 0) / uBits;
+                    if (jac > bestRingJaccard) {
+                        bestRingJaccard = jac;
+                        bestRingTerm = cand;
+                    }
+                }
+            }
+        }
+        this.clauseRingSpan = liveRingCount;
+        if (bestRingTerm !== -1 && deepestActiveId !== -1 && deepestActiveId !== bestRingTerm && this.termRole[deepestActiveId] === ROLE_CRYSTALLIZED && this.termFanIn[deepestActiveId] < MAX_FAN_IN && (this.freeBranchCount > 0 || this.branchCount < this.maxNodes)) {
+            let alreadyBridged = false;
+            let chk = this.termFirstIn[deepestActiveId];
+            let g = 0;
+            while(chk !== -1 && g < 32){
+                if ((this.brFlags[chk] & FLAG_ALIVE) !== 0 && this.brSrc[chk] === bestRingTerm) {
+                    alreadyBridged = true;
+                    break;
+                }
+                chk = this.brNextIn[chk];
+                g++;
+            }
+            if (!alreadyBridged) {
+                const dstZ = this.termZ[deepestActiveId];
+                const gen = this.randomChiralGenome(2 + (this.rng() * 3 | 0));
+                evaluateWordBuf(this.termArrSyms, bestRingTerm * WORD_STRIDE, this.termArrLen[bestRingTerm], gen.lo, gen.hi, gen.len, maxLenForDepth(dstZ), _evalBuf, 0, _evalMeta);
+                const bridgeId = this.addBranch(bestRingTerm, deepestActiveId, dstZ, gen.lo, gen.hi, gen.len, _evalBuf, 0, _evalMeta.len, _evalMeta.mask);
+                if (bridgeId >= 0) {
+                    this.brFlags[bridgeId] |= FLAG_BRIDGE;
+                    this.crossRingBridges++;
+                }
+            }
+        }
         this.activeBranchCount = activeCount;
         this.frozenBranches = frozenCount;
         const curAvg = activeCount > 0 ? surpriseSum / activeCount : 0;
@@ -3857,7 +4016,9 @@ class WaveSoANetwork {
         if (bestId === -1) return;
         const tOff = tId * WORD_STRIDE;
         if (this.termRole[tId] === ROLE_CRYSTALLIZED && secondId !== -1 && this.brSurpriseRatio[bestId] > OCTAVE && this.brOutMask[bestId] !== this.brOutMask[secondId]) {
-            const compMask = inhibit32(this.brOutMask[bestId], this.brOutMask[secondId]);
+            const m1 = this.brOutMask[bestId];
+            const m2 = this.brOutMask[secondId];
+            const compMask = this.termZ[tId] < 0 ? (m1 & m2) >>> 0 : inhibit32(m1, m2);
             if (compMask !== 0) {
                 const compLen = surpriseMaskToBuf(compMask, this.termArrSyms, tOff);
                 this.termArrLen[tId] = compLen;
@@ -3874,6 +4035,7 @@ class WaveSoANetwork {
         let bestId = -1;
         let bestRatio = 255;
         let bestErr = 255;
+        let bestLen = 255;
         let bestVit = -1;
         let cur = bId;
         let hops = 0;
@@ -3881,10 +4043,12 @@ class WaveSoANetwork {
             if ((this.brFlags[cur] & FLAG_ALIVE) !== 0) {
                 const rFixed = this.brSurpriseRatio[cur];
                 const err = this.brSurpriseBits[cur];
+                const gLen = this.brGenomeLen[cur];
                 const vit = this.brVitality[cur];
-                if (bestId === -1 || rFixed < bestRatio || rFixed === bestRatio && vit > bestVit) {
+                if (bestId === -1 || rFixed < bestRatio || rFixed === bestRatio && (gLen < bestLen || gLen === bestLen && vit > bestVit)) {
                     bestRatio = rFixed;
                     bestErr = err;
+                    bestLen = gLen;
                     bestVit = vit;
                     bestId = cur;
                 }
@@ -3898,6 +4062,17 @@ class WaveSoANetwork {
         const bestDeficit = inhibit32(targetMask, this.brOutMask[bestId]);
         this.termSurpriseMask[tId] = this.termDir[tId] >= 0 ? bestExcess : bestDeficit;
         this.termSurpriseBits[tId] = bestErr;
+        if (bestRatio > OCTAVE && (this.tick + tId & OCTAVE - 1) === 0) {
+            const parentId = this.brSrc[bestId];
+            if (parentId >= 0 && parentId < this.termCount && this.termRole[parentId] === ROLE_CRYSTALLIZED) {
+                pullbackTargetThroughGenome(this.termPredSyms, tId * WORD_STRIDE, this.termPredLen[tId], this.brGenomeLo[bestId], this.brGenomeHi[bestId], this.brGenomeLen[bestId], maxLenForDepth(this.termZ[parentId]), _evalBuf, 0, _evalMeta);
+                if (_evalMeta.mask !== 0 && _evalMeta.len > 0) {
+                    this.copySyms(_evalBuf, 0, this.termPredSyms, parentId * WORD_STRIDE, _evalMeta.len);
+                    this.termPredLen[parentId] = _evalMeta.len;
+                    this.termPredMask[parentId] = _evalMeta.mask;
+                }
+            }
+        }
         const spatialErr = this.getSpatialError(this.termX[tId], this.termY[tId]);
         const chunkMat = this.getChunkMaturationAt(this.termX[tId], this.termY[tId]);
         const spatialLockedBonus = spatialErr <= 1 / OCTAVE || chunkMat >= OCTAVE >> 1 ? 1 : 0;
@@ -4367,6 +4542,8 @@ class WaveSoANetwork {
             lockedLines: this.tickLockedLines,
             lockedChunks: this.lastLockedChunks,
             maturationSignal: this.lastMaturationSignal,
+            crossRingBridges: this.crossRingBridges,
+            clauseRingSpan: this.clauseRingSpan,
             prunedCount: this.prunedCount,
             structuralPrunedCount: this.structuralPrunedCount,
             crystallizedCount: this.crystallizedCount,
@@ -6973,6 +7150,10 @@ class WaveHybridRenderer {
                 r = 1.0;
                 g = 0.0;
                 b = 0.0;
+            } else if (flags & FLAG_BRIDGE) {
+                r = 0.0;
+                g = 0.0;
+                b = 1.0;
             } else if (flags & FLAG_PERMANENT) {
                 r = 0.0;
                 g = pulse >= 200 ? 0.78 : 0.56;
@@ -8023,6 +8204,7 @@ function mountWaveCpuV2(root) {
                 <span>CHRON: <b id="errChronVal">--</b></span>
                 <span>D:<b id="errDopa" style="color:#00B800;">0%</b> A:<b id="errAdren" style="color:#FF0000;">0%</b> C:<b id="errCort" style="color:#0000FF;">0%</b></span>
                 <span>LOCK: <b id="errLockMat" style="color:#00B800;">0 br · 0/64c</b></span>
+                <span>RINGS: <b id="errRings" style="color:#0000FF;">0/16 · 0 brg</b></span>
                 <span>MEM: <b id="errEngrams">0</b></span>
               </div>
             </div>
@@ -8721,6 +8903,10 @@ function mountWaveCpuV2(root) {
                 const errLockEl = root.querySelector('#errLockMat');
                 if (errLockEl) {
                     errLockEl.textContent = `${fmtNum(lastStats.lockedLines)} br · ${lastStats.lockedChunks}/64c`;
+                }
+                const errRingsEl = root.querySelector('#errRings');
+                if (errRingsEl) {
+                    errRingsEl.textContent = `${lastStats.clauseRingSpan}/16 · ${fmtNum(lastStats.crossRingBridges)} brg`;
                 }
                 root.querySelector('#errEngrams').textContent = `${lastStats.memory.engramCount}`;
             }
