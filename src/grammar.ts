@@ -371,27 +371,49 @@ function runChiralOpsOnSymBuf(
         n += 2;
       }
     } else if (op === OP_ROT) {
-      const wLen = wEnd - wStart + 1;
-      if (wLen > 1) {
-        if (dir === DIR_L) {
-          const first = _symBuf[wStart];
-          for (let k = wStart; k < wEnd; k++) _symBuf[k] = _symBuf[k + 1];
-          _symBuf[wEnd] = first;
-        } else if (dir === DIR_R) {
-          const last = _symBuf[wEnd];
-          for (let k = wEnd; k > wStart; k--) _symBuf[k] = _symBuf[k - 1];
-          _symBuf[wStart] = last;
-        } else {
-          let l = wStart;
-          let r = wEnd;
-          while (l < r) {
-            const tmp = _symBuf[l];
-            _symBuf[l] = _symBuf[r];
-            _symBuf[r] = tmp;
-            l++;
-            r--;
-          }
+      // Rotation acts strictly within the leftmost (L), rightmost (R), or BOTH outermost words (B) — never altering word order!
+      let firstEnd = n - 1;
+      for (let k = 0; k < n; k++) {
+        if (_symBuf[k] === SYM_SPACE) {
+          firstEnd = k - 1;
+          break;
         }
+      }
+      let lastStart = 0;
+      for (let k = n - 1; k >= 0; k--) {
+        if (_symBuf[k] === SYM_SPACE) {
+          lastStart = k + 1;
+          break;
+        }
+      }
+      const reverseSpan = (s: number, e: number): void => {
+        let l = s;
+        let r = e;
+        while (l < r) {
+          const tmp = _symBuf[l];
+          _symBuf[l] = _symBuf[r];
+          _symBuf[r] = tmp;
+          l++;
+          r--;
+        }
+      };
+
+      if (dir === DIR_L) {
+        if (firstEnd > 0) {
+          const first = _symBuf[0];
+          for (let k = 0; k < firstEnd; k++) _symBuf[k] = _symBuf[k + 1];
+          _symBuf[firstEnd] = first;
+        }
+      } else if (dir === DIR_R) {
+        if (n - 1 > lastStart) {
+          const last = _symBuf[n - 1];
+          for (let k = n - 1; k > lastStart; k--) _symBuf[k] = _symBuf[k - 1];
+          _symBuf[lastStart] = last;
+        }
+      } else {
+        // DIR_B: mirror within the single word, or within BOTH the leftmost AND rightmost outermost words!
+        if (firstEnd > 0) reverseSpan(0, firstEnd);
+        if (lastStart > 0 && n - 1 > lastStart) reverseSpan(lastStart, n - 1);
       }
     }
 
@@ -959,11 +981,22 @@ export function applyOperator(words: readonly string[], operator: Operator): str
       if (out.length < MAX_WORDS) out.push('A');
     }
   } else if (op === OP_ROT) {
-    if (w.length > 1) {
-      if (dir === DIR_L) w = w.slice(1) + w[0];
-      else if (dir === DIR_R) w = w[w.length - 1] + w.slice(0, -1);
-      else w = w.split('').reverse().join('');
-      out[activeIdx] = w;
+    // Rotation acts strictly within the leftmost (L), rightmost (R), or BOTH outermost words (B) — never changing word order!
+    if (dir === DIR_L) {
+      const first = out[0];
+      if (first.length > 1) out[0] = first.slice(1) + first[0];
+    } else if (dir === DIR_R) {
+      const lastIdx = out.length - 1;
+      const last = out[lastIdx];
+      if (last.length > 1) out[lastIdx] = last[last.length - 1] + last.slice(0, -1);
+    } else {
+      const first = out[0];
+      if (first.length > 1) out[0] = first.split('').reverse().join('');
+      if (out.length > 1) {
+        const lastIdx = out.length - 1;
+        const last = out[lastIdx];
+        if (last.length > 1) out[lastIdx] = last.split('').reverse().join('');
+      }
     }
   }
 

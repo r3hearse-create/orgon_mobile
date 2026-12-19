@@ -2022,15 +2022,8 @@ export class WaveSoANetwork {
             this.tickMaturedLines++;
           }
         } else if (curRatio <= 3 * OCTAVE && !isLoneDeadEnd) {
+          // Decent intermediate circuit: keep vitality healthy so it doesn't churn, but wait for harmonic lock (<= 1/8) before locking FLAG_PERMANENT!
           this.brVitality[cur] = Math.min(maxVit, this.brVitality[cur] + 1);
-          const nextCons = Math.min(localOct, this.brConsolidation[cur] + 1);
-          this.brConsolidation[cur] = nextCons;
-          if (!isPerm && nextCons >= localOct) {
-            this.brFlags[cur] |= FLAG_PERMANENT;
-            this.brConsolidation[cur] = localOct;
-            this.permanentBranches++;
-            this.tickMaturedLines++;
-          }
         } else if (!isPerm) {
           // Calm quarter-octave metabolic decay (1 vitality per 4 ticks -> 32 ticks = 3.2s steady at z=0!)
           if (((this.tick + cur) & 3) === 0 && this.brVitality[cur] > 0) {

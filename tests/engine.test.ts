@@ -14,15 +14,18 @@ import {
   compileWaveString,
   computeRelativeSurprise,
   evaluatePackedWordGroup,
+  evaluateWordBuf,
   flipTokenPolarity,
   inhibit32,
   packGenome,
   packWordGroup,
+  packWordGroupToBuf,
   popcount32,
   swapWordPhase,
   synthesizeDirectedOperator,
   unpackGenome,
   unpackWordGroup,
+  unpackWordGroupFromBuf,
   type Operator,
 } from '../src/grammar.ts';
 import {
@@ -78,6 +81,20 @@ test('all 4 chiral operators match exact specification examples', () => {
   assert.deepEqual(applyOperator(['ABC'], { op: OP_ROT, dir: DIR_L }), ['BCA']);
   assert.deepEqual(applyOperator(['ABC'], { op: OP_ROT, dir: DIR_R }), ['CAB']);
   assert.deepEqual(applyOperator(['ABC'], { op: OP_ROT, dir: DIR_B }), ['CBA']);
+
+  // Multi-word OP_ROT acts strictly inside leftmost (L), rightmost (R), or BOTH outermost words (B), never swapping word order!
+  assert.deepEqual(applyOperator(['ABC', 'XYZ', 'DEF'], { op: OP_ROT, dir: DIR_L }), ['BCA', 'XYZ', 'DEF']);
+  assert.deepEqual(applyOperator(['ABC', 'XYZ', 'DEF'], { op: OP_ROT, dir: DIR_R }), ['ABC', 'XYZ', 'FDE']);
+  assert.deepEqual(applyOperator(['ABC', 'XYZ', 'DEF'], { op: OP_ROT, dir: DIR_B }), ['CBA', 'XYZ', 'FED']);
+
+  // Buffer evaluator matches string evaluator identically on multi-word ROT(B)
+  const bIn = new Uint8Array(64);
+  const bOut = new Uint8Array(64);
+  const bMeta = { len: 1, mask: 0, slope: 0, halted: false };
+  const inL = packWordGroupToBuf('ABC XYZ DEF', bIn, 0, 64);
+  const rotB = packGenome([{ op: OP_ROT, dir: DIR_B }]);
+  evaluateWordBuf(bIn, 0, inL, rotB.lo, rotB.hi, rotB.len, 64, bOut, 0, bMeta);
+  assert.equal(unpackWordGroupFromBuf(bOut, 0, bMeta.len), 'CBA XYZ FED');
 });
 
 test('zero-allocation 64-bit packed word-group codec & stopping conditions work accurately', () => {
@@ -273,7 +290,7 @@ test('True 1-step temporal prediction (t -> t+1) reduces surprise on alternating
   }
   earlySurprise /= 12;
 
-  for (let i = 12; i < 140; i++) {
+  for (let i = 12; i < 200; i++) {
     net.step(seq[i & 1]);
   }
 
@@ -576,7 +593,7 @@ test('Axiom 9: Closed-Loop 8x8 Bit-Board Spatial Error Steers Local Dendritic Sp
     }
   }
 
-  for (let t = 0; t < 40; t++) {
+  for (let t = 0; t < 55; t++) {
     net.step('ABC CBA', chunkError);
   }
 
@@ -1144,17 +1161,18 @@ test('Principle I & IV: Port-derived geometry, 1-local-octave grace window, and 
     growthPerTick: 0,
     seed: 909,
   });
-  // Keep only exact 0-op identity motor feeders alive so the entire network achieves strictly 0 INHIBIT residual on 'A'
-  for (let t = 0; t < 20; t++) {
+  // Keep only direct IN -> M0 0-op identity feeders alive so the entire network achieves strictly 0 INHIBIT residual on 'A'
+  for (let t = 0; t < 72; t++) {
     calmNet.step('A');
   }
   for (let b = 0; b < calmNet.branchCount; b++) {
+    const src = calmNet.brSrc[b];
     const dst = calmNet.brDst[b];
-    if (calmNet.termRole[dst] !== ROLE_MOTOR_PORT) {
+    if (calmNet.termRole[src] === ROLE_INPUT_PORT && calmNet.termRole[dst] === ROLE_MOTOR_PORT) {
+      calmNet.setBranchOperators(b, []);
+    } else {
       calmNet.setBranchPermanent(b, false);
       calmNet.pruneBranch(b);
-    } else {
-      calmNet.setBranchOperators(b, []);
     }
   }
   for (let t = 0; t < 4; t++) {
