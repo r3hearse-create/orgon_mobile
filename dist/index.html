@@ -7918,11 +7918,12 @@ function mountWaveCpuV2(root) {
               </span>
               <span class="title-pill"><span class="title-code">06A</span>WEB SPIDER</span>
               <span class="title-stripes" aria-hidden="true"></span>
-              <span id="spiderCueBadge" class="badge-tag badge-k">CUE:RED</span>
+              <span id="spiderCueBadge" class="badge-tag badge-k">OFF</span>
             </div>
             <div class="org-body control-group">
               <div class="world-toolbar">
                 <div class="btn-row" role="group" aria-label="Spider mode">
+                  <button id="spiderEnableBtn" type="button" class="retro-btn" title="Enable/Disable Web Spider (OFF by default)" aria-pressed="false">OFF</button>
                   <button type="button" class="retro-btn spider-mode-btn is-black" data-mode="cue" title="Non-Markovian Hidden Cue Task">CUE</button>
                   <button type="button" class="retro-btn spider-mode-btn" data-mode="forage" title="Curiosity Multi-Page Web Foraging">FORAGE</button>
                   <button type="button" class="retro-btn spider-mode-btn" data-mode="prompt" title="Interactive Prompt &amp; Type">PROMPT</button>
@@ -8329,6 +8330,7 @@ function mountWaveCpuV2(root) {
         seed: 2026
     });
     let spider = new OrgonSpiderAgent(net, 8192);
+    let spiderEnabled = false;
     let lastSpiderTel = spider.getTelemetry();
     const renderer = new WaveHybridRenderer(256, 256);
     const audio = new Layer0AudioSynth();
@@ -8430,7 +8432,7 @@ function mountWaveCpuV2(root) {
         stepSimulation(false);
     }
     function stepSimulation(triggerAudio = true) {
-        if (activePage === 'spider') {
+        if (activePage === 'spider' && spiderEnabled) {
             phaseDrift = phaseDrift + 2 & 255;
             lastSpiderTel = spider.step(board.chunkError);
             worldString = lastSpiderTel.foveaWord;
@@ -8807,7 +8809,7 @@ function mountWaveCpuV2(root) {
             const accBadge = root.querySelector('#spiderAccBadge');
             accBadge.textContent = `ACC ${accPct}%`;
             accBadge.className = accPct >= 80 ? 'badge-tag badge-g' : accPct >= 55 ? 'badge-tag badge-b' : 'badge-tag badge-r';
-            root.querySelector('#spiderCueBadge').textContent = lastSpiderTel.activeCueLabel;
+            root.querySelector('#spiderCueBadge').textContent = spiderEnabled ? lastSpiderTel.activeCueLabel : 'OFF';
             root.querySelector('#spiderEpStat').textContent = `${lastSpiderTel.episodeCount} / ${lastSpiderTel.goalsSolved}`;
             root.querySelector('#spiderEngramStat').textContent = `${lastStats.memory.engramCount} (${lastStats.memory.vetoEngrams})`;
             root.querySelector('#spiderPagesStat').textContent = `${lastSpiderTel.pagesDiscovered}/${lastSpiderTel.totalPages} · ${lastSpiderTel.trapsAvoided}`;
@@ -9222,6 +9224,19 @@ function mountWaveCpuV2(root) {
         drawMindPage();
         updateUI();
     });
+    const spiderEnableBtn = root.querySelector('#spiderEnableBtn');
+    const setSpiderEnabled = (enabled)=>{
+        spiderEnabled = enabled;
+        spiderEnableBtn.textContent = enabled ? 'ON' : 'OFF';
+        spiderEnableBtn.classList.toggle('is-green', enabled);
+        spiderEnableBtn.setAttribute('aria-pressed', String(enabled));
+    };
+    setSpiderEnabled(false);
+    spiderEnableBtn.addEventListener('click', ()=>{
+        setSpiderEnabled(!spiderEnabled);
+        drawActivePage();
+        updateUI();
+    });
     const setActiveSpiderModePill = (mode)=>{
         root.querySelectorAll('.spider-mode-btn').forEach((b)=>{
             b.classList.toggle('is-black', b.getAttribute('data-mode') === mode);
@@ -9238,6 +9253,7 @@ function mountWaveCpuV2(root) {
         });
     });
     root.querySelector('#spiderTrainBtn').addEventListener('click', ()=>{
+        setSpiderEnabled(true);
         lastSpiderTel = spider.trainEpisodes(100);
         worldString = lastSpiderTel.foveaWord;
         worldStringInput.value = worldString;
@@ -9257,6 +9273,7 @@ function mountWaveCpuV2(root) {
     const submitSpiderPrompt = ()=>{
         const val = spiderPromptInput.value.trim();
         if (!val) return;
+        setSpiderEnabled(true);
         spider.setUserPrompt(val);
         setActiveSpiderModePill('prompt');
         for(let i = 0; i < 6; i++){

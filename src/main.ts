@@ -329,11 +329,12 @@ export function mountWaveCpuV2(root: HTMLElement): void {
               </span>
               <span class="title-pill"><span class="title-code">06A</span>WEB SPIDER</span>
               <span class="title-stripes" aria-hidden="true"></span>
-              <span id="spiderCueBadge" class="badge-tag badge-k">CUE:RED</span>
+              <span id="spiderCueBadge" class="badge-tag badge-k">OFF</span>
             </div>
             <div class="org-body control-group">
               <div class="world-toolbar">
                 <div class="btn-row" role="group" aria-label="Spider mode">
+                  <button id="spiderEnableBtn" type="button" class="retro-btn" title="Enable/Disable Web Spider (OFF by default)" aria-pressed="false">OFF</button>
                   <button type="button" class="retro-btn spider-mode-btn is-black" data-mode="cue" title="Non-Markovian Hidden Cue Task">CUE</button>
                   <button type="button" class="retro-btn spider-mode-btn" data-mode="forage" title="Curiosity Multi-Page Web Foraging">FORAGE</button>
                   <button type="button" class="retro-btn spider-mode-btn" data-mode="prompt" title="Interactive Prompt &amp; Type">PROMPT</button>
@@ -774,6 +775,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     seed: 2026,
   });
   let spider = new OrgonSpiderAgent(net, 8192);
+  let spiderEnabled = false;
   let lastSpiderTel: SpiderTelemetry = spider.getTelemetry();
   const renderer = new WaveHybridRenderer(256, 256);
   const audio = new Layer0AudioSynth();
@@ -885,7 +887,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
 
   function stepSimulation(triggerAudio = true): void {
     // 0. Drive input from either the live Foveal Web Spider, live Sound Pipeline, or Manual/Auto waveform
-    if (activePage === 'spider') {
+    if (activePage === 'spider' && spiderEnabled) {
       phaseDrift = (phaseDrift + 2) & 255;
       lastSpiderTel = spider.step(board.chunkError);
       worldString = lastSpiderTel.foveaWord;
@@ -1340,7 +1342,9 @@ export function mountWaveCpuV2(root: HTMLElement): void {
       accBadge.textContent = `ACC ${accPct}%`;
       accBadge.className = accPct >= 80 ? 'badge-tag badge-g' : accPct >= 55 ? 'badge-tag badge-b' : 'badge-tag badge-r';
 
-      (root.querySelector('#spiderCueBadge') as HTMLElement).textContent = lastSpiderTel.activeCueLabel;
+      (root.querySelector('#spiderCueBadge') as HTMLElement).textContent = spiderEnabled
+        ? lastSpiderTel.activeCueLabel
+        : 'OFF';
       (root.querySelector('#spiderEpStat') as HTMLElement).textContent =
         `${lastSpiderTel.episodeCount} / ${lastSpiderTel.goalsSolved}`;
       (root.querySelector('#spiderEngramStat') as HTMLElement).textContent =
@@ -1856,7 +1860,22 @@ export function mountWaveCpuV2(root: HTMLElement): void {
     updateUI();
   });
 
-  // --- Page 3: SPIDER (Closed-Loop Web Crawler, +100 EP Fast-Train & Interactive Prompt) ---
+  // --- Page 3: SPIDER (Closed-Loop Web Crawler, Disabled by Default) ---
+  const spiderEnableBtn = root.querySelector('#spiderEnableBtn') as HTMLButtonElement;
+  const setSpiderEnabled = (enabled: boolean) => {
+    spiderEnabled = enabled;
+    spiderEnableBtn.textContent = enabled ? 'ON' : 'OFF';
+    spiderEnableBtn.classList.toggle('is-green', enabled);
+    spiderEnableBtn.setAttribute('aria-pressed', String(enabled));
+  };
+  setSpiderEnabled(false);
+
+  spiderEnableBtn.addEventListener('click', () => {
+    setSpiderEnabled(!spiderEnabled);
+    drawActivePage();
+    updateUI();
+  });
+
   const setActiveSpiderModePill = (mode: SpiderMode) => {
     root.querySelectorAll('.spider-mode-btn').forEach((b) => {
       b.classList.toggle('is-black', b.getAttribute('data-mode') === mode);
@@ -1875,6 +1894,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   });
 
   (root.querySelector('#spiderTrainBtn') as HTMLButtonElement).addEventListener('click', () => {
+    setSpiderEnabled(true);
     lastSpiderTel = spider.trainEpisodes(100);
     worldString = lastSpiderTel.foveaWord;
     worldStringInput.value = worldString;
@@ -1896,6 +1916,7 @@ export function mountWaveCpuV2(root: HTMLElement): void {
   const submitSpiderPrompt = () => {
     const val = spiderPromptInput.value.trim();
     if (!val) return;
+    setSpiderEnabled(true);
     spider.setUserPrompt(val);
     setActiveSpiderModePill('prompt');
     // Run 6 immediate ticks so spider focuses & responds live to the prompt!
